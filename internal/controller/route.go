@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -161,6 +162,129 @@ func (r *Reconciler) routeInFlightSpecChange(ctx context.Context, cr *v1alpha1.M
 
 	// G3：selector 还指向 stable -> 按 conflictPolicy。abort 由 Step 处理，reject 只发 Event。
 	return PathRollout, nil
+}
+
+// handleInFlightSpecChange 在进行中的阶段收到 spec 变更时按 4.1 的 G2/G3/G7 处理。
+//
+// 调用点是 advance 里、超时判定之后、按 phase 分派之前（4.1 第二步）。返回 handled=true
+// 表示这一轮已经处理完，调用方直接返回 result，不再推进当前 phase。
+//
+// 三支（4.1 第 552-560 行）：
+//   - G7 首部署中（stableRevision 为空）：删本次创建的 Pod、回 Idle，不看 conflictPolicy；
+//   - G2 已切流（selector 指向 canary）：转 RollingBack，**绝不能删 canary**（删了就是线上事故）；
+//   - G3 selector 仍指向 stable：按 conflictPolicy，abort 删 canary 回 Idle，reject 只发 Event。
+//
+// 只在 spec 指纹变化时进入，不看 retry 注解。修复规格 A4 的伪代码写的是
+// 「specChangedSinceObserved 或 retryChangedSinceObserved」，但 4.1 第 552 行明确
+// 「revision 或 template 变了才进冲突处理」，且 abort 会真的删掉 canary：
+// 只改 retry 是 Failed 的软出口（4.1 第 611 行），发布中途改它不该把正在进行的发布打断。
+func (r *Reconciler) handleInFlightSpecChange(
+	ctx context.Context,
+	cr *v1alpha1.ModelRollout,
+) (bool, ReconcileResult, error) {
+	if !isInFlightPhase(cr.Status.Phase) || !r.specChangedSinceObserved(cr) {
+		return false, ReconcileResult{}, nil
+	}
+
+	// G7：首部署中。没有旧版本可退，直接删本次创建的 Pod 用新 spec 重走。
+	if cr.Status.StableRevision == "" {
+		return r.abortRelease(ctx, cr,
+			"首部署中 spec 变更，删除本次创建的 Pod 后按新 spec 重走")
+	}
+
+	// G2：已经切流。删 canary 会把线上唯一在服务的版本打掉，只能转回滚。
+	if r.selectorPointsToCanary(cr) {
+		r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
+			"已切流，spec 变更转回滚；不删 canary")
+		res, err := r.enterRollingBackFromInFlight(ctx, cr)
+		return true, res, err
+	}
+
+	// G3：selector 还指向 stable。
+	if cr.Spec.ConflictPolicy == v1alpha1.ConflictPolicyReject {
+		return r.rejectInFlightSpecChange(ctx, cr)
+	}
+	return r.abortRelease(ctx, cr,
+		"发布中 spec 变更，按 conflictPolicy=abort 删除 canary 后按新 spec 重走")
+}
+
+// abortRelease 执行 4.1 的 abort：删掉本次发布创建的 Pod，清 active*，phase 回 Idle，
+// 且**不刷新任何基准**。
+//
+// 等 Pod 从列表里消失才回 Idle：terminating 的 Pod 还占着显存，这时重走 Preflight，
+// 容量计算会把它们算进去，本来为了腾地方反而立刻判不够（4.1 第 560 行）。
+// 未消失时本轮什么都不写（包括基准），5 秒后再看；这一步的基准抑制见 baselinePlanFor。
+//
+// abort 不恢复旧版本（4.1 第 558 行）：先缩后扩路径下旧版本已经缩到 0，线上本来就在中断里，
+// 直接删 canary 用新 spec 重走，中断持续到新版本就绪为止，比「先恢复旧版本再发布」短。
+func (r *Reconciler) abortRelease(
+	ctx context.Context,
+	cr *v1alpha1.ModelRollout,
+	message string,
+) (bool, ReconcileResult, error) {
+	r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict, message)
+
+	release := cr.Status.ActiveRelease
+	if release != "" && release != cr.Status.StableRelease {
+		if err := r.abortInFlight(ctx, cr); err != nil {
+			return true, ReconcileResult{}, err
+		}
+		if len(r.podsOfRelease(ctx, cr, release)) > 0 {
+			// 还有 terminating 的：本轮不动任何基准，5 秒后再看。
+			// phaseReason 写成 SpecConflict，让 baselinePlanFor 认出「abort 还没走完」，
+			// 本轮末尾不刷基准（4.1 第 560 行：不刷基准是关键）。
+			if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelRolloutStatus) {
+				st.PhaseReason = v1alpha1.ReasonSpecConflict
+			}); err != nil {
+				return true, ReconcileResult{}, err
+			}
+			return true, ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
+		}
+	}
+
+	// 12.7：回 Idle 时清 activeRevision / activeRelease / activeTemplate。
+	// 只清 activeRevision 不够：selectorRelease 会退化成残留的 activeRelease，
+	// 让下一轮 enterPreflight 误判「新发布一开始就是中断状态」。
+	if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelRolloutStatus) {
+		st.ActiveRevision = ""
+		st.ActiveRelease = ""
+		st.ActiveTemplate = nil
+	}); err != nil {
+		return true, ReconcileResult{}, err
+	}
+
+	res, err := r.transition(ctx, cr, v1alpha1.PhaseIdle, v1alpha1.ReasonSpecConflict)
+	return true, res, err
+}
+
+// rejectInFlightSpecChange 执行 4.1 的 reject：发布不被打断，只发 Event，phase 不变。
+//
+// 只刷 observedSpecHash 和 observedRetry，不动 observedReplicas：后者承载本次发布的副本数
+// 快照，刷了各阶段会按新副本数建 Pod，而容量结论是按旧数算的（4.1 第 566 行）。
+// 刷完这两个基准，下一次进入 Idle 时不会每轮重写一遍 Event。
+func (r *Reconciler) rejectInFlightSpecChange(
+	ctx context.Context,
+	cr *v1alpha1.ModelRollout,
+) (bool, ReconcileResult, error) {
+	fingerprint, err := SpecFingerprint(cr.Spec)
+	if err != nil {
+		return true, ReconcileResult{}, err
+	}
+
+	r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
+		fmt.Sprintf("发布进行中，忽略本次 spec 变更（conflictPolicy=reject）；被忽略的 revision=%s",
+			cr.Spec.Revision))
+
+	if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelRolloutStatus) {
+		// 12.8：phase 不变，只把原因写在 phaseReason 上。
+		st.PhaseReason = v1alpha1.ReasonSpecConflict
+		st.ObservedSpecHash = fingerprint
+		st.ObservedRetry = cr.Annotations[v1alpha1.AnnotationRetry]
+	}); err != nil {
+		return true, ReconcileResult{}, err
+	}
+
+	return true, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 }
 
 // routeFailed 处理 Failed 终态的三个出口（详细设计 3.2、4.7）。

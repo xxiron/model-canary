@@ -931,3 +931,50 @@ func TestWarmSkipsTerminatingPods(t *testing.T) {
 		t.Errorf("删除中的 Pod 发了 %d 条请求", requests)
 	}
 }
+
+// 预热端口必须是 CR 的 spec.servicePort，不是「容器第一个声明的端口」（CR 第 2 轮 #9）。
+//
+// 旧实现取第一个 ContainerPort：模板里第一个端口是 8000 的 metrics/管理端口时，
+// 预热会打到错误端口上，servicePort=8080 这类合法配置必然失败。
+func TestWarmupUsesServicePort(t *testing.T) {
+	srv, rec := newWarmupServer(t, func(string) int { return http.StatusOK })
+	servicePort := serverPort(t, srv)
+	wrongPort := closedTCPPort(t) // 容器里第一个声明的端口，故意连不上
+
+	t.Run("spec.servicePort 优先于容器第一个端口", func(t *testing.T) {
+		pod := warmupPod("rel", 0, "uid-1", wrongPort)
+		pod.Spec.Containers[0].Ports = append(pod.Spec.Containers[0].Ports,
+			corev1.ContainerPort{Name: "http", ContainerPort: servicePort})
+
+		m, _ := newManagerForTest(t)
+		m.ServicePort = servicePort // Reconciler 每轮按 CR 的 spec.servicePort 注入
+
+		state, err := m.Warm(context.Background(), []*corev1.Pod{pod}, []string{"p"}, 4, nil)
+		if err != nil {
+			t.Fatalf("Warm: %v", err)
+		}
+		if st := state["rel/0"]; st.Sent != 4 || st.FailStreak != 0 {
+			t.Fatalf("预热应打到 servicePort=%d 上并全部成功，得到 %+v", servicePort, st)
+		}
+		if requests, _ := rec.snapshot(); requests != 4 {
+			t.Fatalf("servicePort=%d 上应收到 4 条预热请求，得到 %d 条（打到别的端口了）",
+				servicePort, requests)
+		}
+	})
+
+	t.Run("模板没声明 servicePort 时仍以 spec 为准", func(t *testing.T) {
+		// webhook 关掉时模板可能不声明 servicePort；预热仍要打 spec 值。
+		pod := warmupPod("rel", 0, "uid-2", wrongPort)
+
+		m, _ := newManagerForTest(t)
+		m.ServicePort = servicePort
+
+		state, err := m.Warm(context.Background(), []*corev1.Pod{pod}, []string{"p"}, 4, nil)
+		if err != nil {
+			t.Fatalf("Warm: %v", err)
+		}
+		if st := state["rel/0"]; st.FailStreak != 0 {
+			t.Fatalf("模板没声明端口时也必须用 spec.servicePort=%d，得到 %+v", servicePort, st)
+		}
+	})
+}

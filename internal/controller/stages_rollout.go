@@ -467,8 +467,7 @@ func (r *Reconciler) runScaleOut(
 	}
 
 	// 建 Pod：placements 是容量计算给出的逐副本分配，序号重叠由 PodManager 自己挪。
-	pm := r.podsFor(cr)
-	if err := pm.EnsureReplicas(ctx, rev, *tmpl, replicas, plan.Assignments); err != nil {
+	if err := r.ensureReplicas(ctx, cr, rev, *tmpl, replicas, plan.Assignments); err != nil {
 		return ReconcileResult{}, err
 	}
 
@@ -536,7 +535,7 @@ func (r *Reconciler) topUpInFlightReplicas(
 	if !plan.Sufficient {
 		return nil
 	}
-	return r.podsFor(cr).EnsureReplicas(ctx, rev, *tmpl, want, plan.Assignments)
+	return r.ensureReplicas(ctx, cr, rev, *tmpl, want, plan.Assignments)
 }
 
 // ---- Warming：发预热（4.2、5.2、12.2）----
@@ -569,6 +568,7 @@ func (r *Reconciler) runWarming(
 		prompts = modelrolloutv1alpha1.DefaultWarmupPrompts
 	}
 
+	sentBefore := warmupSentTotal(cr.Status.WarmupSent)
 	state, err := r.podsFor(cr).Warm(ctx, pods, prompts, cr.Spec.WarmupCount, cr.Status.WarmupSent)
 	if err != nil {
 		// 5.2 的请求失败不是错误，只有配置错误（warmupCount>0 但 prompts 为空）会到这。
@@ -578,6 +578,10 @@ func (r *Reconciler) runWarming(
 		st.WarmupSent = state
 	}); err != nil {
 		return ReconcileResult{}, err
+	}
+	// 3.3：预热条数真的增加了才算进展（Warm 每轮都返回一份新 map，不能无条件记）。
+	if warmupSentTotal(state) > sentBefore {
+		r.markProgress(ctx, cr, r.now())
 	}
 
 	// 12.2：失败位置数 ≥ max(1, ceil(位置数/2)) 判预热失败。
@@ -725,6 +729,10 @@ func (r *Reconciler) runAnalysis(
 	}
 
 	rules := cr.Spec.Analysis.Metrics
+
+	// 采样端口取 spec.servicePort（CR2 #9）。Analyzer1 是跨 CR 共用的单例，
+	// 所以每轮采样前注入一次；不注入就固定打 8000，servicePort 配成别的值必然全点失败。
+	r.injectAnalyzerPort(cr)
 	sample := r.Analyzer.Sample(ctx, sampling, rules)
 
 	state := &modelrolloutv1alpha1.AnalysisState{}
@@ -764,6 +772,8 @@ func (r *Reconciler) runAnalysis(
 	}); err != nil {
 		return ReconcileResult{}, err
 	}
+	// 3.3：采到一个有效点算进展（discard 分支已经在上面提前返回，走不到这里）。
+	r.markProgress(ctx, cr, r.now())
 
 	// 5.3：连续 failureThreshold 个点不达标 → 回滚（或保留现场）。
 	if state.OverLimitStreak >= threshold {
@@ -1059,7 +1069,7 @@ func (r *Reconciler) runRebuilding(
 		return ReconcileResult{}, err
 	}
 
-	if err := r.podsFor(cr).EnsureReplicas(ctx, stableRev, *stableTmpl, replicas, plan.Assignments); err != nil {
+	if err := r.ensureReplicas(ctx, cr, stableRev, *stableTmpl, replicas, plan.Assignments); err != nil {
 		return ReconcileResult{}, err
 	}
 
@@ -1193,12 +1203,18 @@ func (r *Reconciler) switchSelector(
 	if already {
 		return nil
 	}
-	st := metav1.NewTime(r.now())
-	return r.patchStatus(ctx, cr, func(status *modelrolloutv1alpha1.ModelRolloutStatus) {
+	now := r.now()
+	st := metav1.NewTime(now)
+	if err := r.patchStatus(ctx, cr, func(status *modelrolloutv1alpha1.ModelRolloutStatus) {
 		// 自愈/回滚改的 selector 也要同步写，否则下一轮会拿旧基准改回去（4.1 末段）。
 		status.ServiceSelector = target
 		status.SelectorSwitchedAt = &st
-	})
+	}); err != nil {
+		return err
+	}
+	// 3.3：真的切了 selector 才算进展。
+	r.markProgress(ctx, cr, now)
+	return nil
 }
 
 // ensureService 确认 Service 存在并把 selector 校准到 release（详细设计 4.2）。
@@ -1282,6 +1298,7 @@ func (r *Reconciler) probeRelease(
 	}
 
 	pm := r.podsFor(cr)
+	gateChanged := false
 	for _, res := range result.Results {
 		p, ok := byName[res.PodName]
 		if !ok {
@@ -1298,9 +1315,17 @@ func (r *Reconciler) probeRelease(
 			reason = "NotReady"
 		}
 		// 5.2：写 gate 才能让探测结论传到 EndpointSlice。
+		before := gatePassed(p)
 		if err := pm.PatchPodCondition(ctx, p, status, reason); err != nil {
 			return fmt.Errorf("controller: 写 %s 的 gate: %w", p.Name, err)
 		}
+		// 3.3：就绪状态真的变了才算进展。每轮无条件写 gate 不算。
+		if gatePassed(p) != before {
+			gateChanged = true
+		}
+	}
+	if gateChanged {
+		r.markProgress(ctx, cr, r.now())
 	}
 	return nil
 }
@@ -1536,6 +1561,10 @@ func (r *Reconciler) shrinkRelease(
 	if err != nil {
 		return len(deleted), fmt.Errorf("controller: 缩容 release %s: %w", release, err)
 	}
+	// 3.3：真删掉了 Pod 才算进展。
+	if len(deleted) > 0 {
+		r.markProgress(ctx, cr, r.now())
+	}
 	return len(deleted), nil
 }
 
@@ -1566,7 +1595,7 @@ func (r *Reconciler) ensureStableReplicas(
 		return r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonReplicaShortfall,
 			fmt.Sprintf("副本补齐暂缓：还差 %d 字节，等 canary 让出显存", plan.ShortageBytes))
 	}
-	if err := r.podsFor(cr).EnsureReplicas(ctx, rev, tmpl, want, plan.Assignments); err != nil {
+	if err := r.ensureReplicas(ctx, cr, rev, tmpl, want, plan.Assignments); err != nil {
 		return err
 	}
 	return nil
@@ -1601,6 +1630,12 @@ func warmupComplete(
 	if len(pods) == 0 {
 		return false
 	}
+	if count <= 0 {
+		// warmupCount=0 是文档明确支持的「跳过预热」（8.3：显式置空 warmupPrompts 时把 count 设 0）。
+		// 此时不需要预热，只要每个位置都有 Pod 就算完成，不能去比对 PodUID——
+		// Warm 在 count<=0 时不发请求，也就不会写 PodUID（那是 pod.Manager 的正确行为，不改它）。
+		return allSlotsResolvable(pods)
+	}
 	for _, p := range pods {
 		slot, ok := pod.SlotOf(p)
 		if !ok {
@@ -1616,6 +1651,25 @@ func warmupComplete(
 		}
 	}
 	return true
+}
+
+// allSlotsResolvable 判断每个 Pod 都能还原出逻辑位置（标签与命名没被改坏）。
+func allSlotsResolvable(pods []*corev1.Pod) bool {
+	for _, p := range pods {
+		if _, ok := pod.SlotOf(p); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// warmupSentTotal 累计所有位置已经发出的预热条数（3.3 的「预热条数在增加」）。
+func warmupSentTotal(state map[string]modelrolloutv1alpha1.WarmupState) int32 {
+	var n int32
+	for _, st := range state {
+		n += st.Sent
+	}
+	return n
 }
 
 // warmupFailedPositions 数连续失败满 3 条的位置数（12.2）。
@@ -1711,26 +1765,4 @@ func (r *Reconciler) rebuildStalePods(
 		return true, ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
 	}
 	return false, ReconcileResult{}, nil
-}
-
-// containerStillLoading 判断 Pod 是否处在 5.2 的加载窗口内。
-func containerStillLoading(p *corev1.Pod, now time.Time, loadTimeout time.Duration) bool {
-	if p.Status.Phase == corev1.PodPending {
-		return false
-	}
-	sawTerminated := false
-	running := false
-	for i := range p.Status.ContainerStatuses {
-		cs := &p.Status.ContainerStatuses[i]
-		if cs.State.Terminated != nil || cs.LastTerminationState.Terminated != nil {
-			sawTerminated = true
-		}
-		if cs.State.Running != nil {
-			running = true
-			if now.Sub(cs.State.Running.StartedAt.Time) > loadTimeout {
-				return false
-			}
-		}
-	}
-	return running && !sawTerminated
 }

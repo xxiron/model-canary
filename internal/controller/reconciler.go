@@ -162,13 +162,14 @@ func (r *Reconciler) reconcileOnce(ctx context.Context, cr *modelrolloutv1alpha1
 	return result, err
 }
 
-// advance 推进当前 phase：先跑超时判定，再按 phase 分派（详细设计 4.1 第一、三步）。
+// advance 推进当前 phase：先跑超时判定，再处理 spec 冲突，最后按 phase 分派（详细设计 4.1）。
 func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) (ReconcileResult, error) {
 	now := r.Clock.Now()
 
-	// 第一步：超时判定。Progress 由上一轮结果决定，这一轮先按零值判——
-	// 真正的 progress 由各阶段回填到 status，下一轮读出来。
-	verdict, err := r.CheckTimeout(cr, now, Progress{})
+	// 第一步：超时判定。Progress 里的加载窗口必须在本轮即时算出来（3.3）：
+	// 只靠「上一轮结果」的话，Pod 冷加载期间没有任何就绪变化，会被判成卡住。
+	// 其余进展信号在真正发生的那一轮由 markProgress 推进 lastProgressAt，从 status 继续算。
+	verdict, err := r.CheckTimeout(cr, now, r.progressNow(ctx, cr, now))
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -179,6 +180,11 @@ func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.Model
 	}
 	if verdict.TimedOut {
 		return r.onTimeout(ctx, cr, verdict)
+	}
+
+	// 第二步：处理进行中阶段的 spec 变更（4.1 的 G2/G3/G7，按 conflictPolicy 分派）。
+	if handled, res, herr := r.handleInFlightSpecChange(ctx, cr); handled || herr != nil {
+		return res, herr
 	}
 
 	// 第三步：按 phase 分派。
@@ -265,6 +271,11 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.Mo
 
 	r.Events.Emit(cr, reasonOrPhase(reason, next), transitionMessage(prev, next, reason))
 
+	// phase 迁移本身就是 3.3 定义的「有进展」之一，显式推进一次 lastProgressAt。
+	if next != prev {
+		r.markProgress(ctx, cr, now)
+	}
+
 	return ReconcileResult{
 		Requeue:      true,
 		AfterSeconds: int32(modelrolloutv1alpha1.DefaultSteadyStateIntervalSeconds),
@@ -298,6 +309,19 @@ func transitionMessage(prev, next modelrolloutv1alpha1.Phase, reason string) str
 		msg += "，reason=" + reason
 	}
 	return msg
+}
+
+// injectAnalyzerPort 把 CR 的 spec.servicePort 注入单例 Analyzer1。
+//
+// 为什么用「每次调用前设置」而不是给 Sample 加参数：Sample 的签名受 analyze.Analyzer
+// 接口约束，而那个接口是给 envtest 换 stub 用的，加参数会波及所有实现。
+//
+// 前提是 MaxConcurrentReconciles 保持 1（详细设计 7 的单 worker 要求）。
+// 一旦调大，MetricsPort 会跨 CR 串值，必须改成通过 Pod 注解或接口参数传递。
+func (r *Reconciler) injectAnalyzerPort(cr *modelrolloutv1alpha1.ModelRollout) {
+	if a, ok := r.Analyzer.(*analyze.Analyzer1); ok {
+		a.MetricsPort = cr.Spec.ServicePort
+	}
 }
 
 // SetupWithManager 注册 controller、watch 和 predicate。

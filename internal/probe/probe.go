@@ -92,8 +92,8 @@ type probeOutcome struct {
 //
 //  1. deletionTimestamp 非空的 Pod 不参与探测；
 //  2. Pod UID 变化时 probeState 全部字段一起重置；
-//  3. 加载窗口内（容器 Running、restartCount 未涨、无 terminated 记录、本次启动未超
-//     loadTimeoutSeconds）跳过探测，两个计数都不动；
+//  3. 初始抑制窗口内（容器 Running、restartCount 未涨、无 terminated 记录、本次启动未超
+//     probeInitialDelaySeconds）跳过探测，两个计数都不动；
 //  4. PodIP 为空：已降级的位置按容器就绪判定，未降级等下一轮；
 //  5. 有 IP 时先取模型 id，再串行做两次探测；
 //  6. 两个计数器独立判定：失败计数满 3 判未就绪，降级计数满 10 且 everSucceeded 才降级，
@@ -212,12 +212,12 @@ func (p *Prober1) probePod(
 		Degraded: st.Degraded,
 	}
 
-	// ---- 1. 加载窗口：跳过探测，两个计数都不动 ----
-	if inLoadWindow(pod, container, restarted, loadTimeout(spec), now) {
+	// ---- 1. 初始抑制窗口：跳过探测，两个计数都不动 ----
+	if inProbeSuppressWindow(pod, container, restarted, probeInitialDelay(spec), now) {
 		// 已经成功过的位置保留可用结论：控制器重启后 probeState 还在，
 		// 窗口没走完也不该因为这一轮没结论就把 gate 翻掉。
 		res.Ready = st.EverSucceeded
-		res.Reason = "加载窗口内跳过探测（详细设计 5.2）"
+		res.Reason = "初始抑制窗口内跳过探测（详细设计 5.2）"
 		return probeOutcome{key: key, state: st, result: res}
 	}
 
@@ -366,12 +366,15 @@ func (p *Prober1) succeeded(key string, st *v1alpha1.ProbeState, res ProbeResult
 
 // ---- 判定用的纯函数 ----
 
-// inLoadWindow 判断本轮是否落在加载窗口内（详细设计 5.2）。
+// inProbeSuppressWindow 判断本轮是否落在初始抑制窗口内（详细设计 5.2 的 L0）。
 //
 // 四个条件全部成立才算：容器 Running、restartCount 未涨、无 terminated 记录、
-// 本次启动未超过 loadTimeoutSeconds。加载期端口行为随启动路径不同，可能连接被拒
-// 或连上不响应，照常探会攒失败，跳过最干净。
-func inLoadWindow(pod *corev1.Pod, cs *corev1.ContainerStatus, restarted bool, timeout time.Duration, now time.Time) bool {
+// 本次启动未超过 probeInitialDelaySeconds。引擎还没起来时端口行为随启动路径不同，
+// 可能连接被拒或连上不响应，照常探只会攒失败，跳过最干净。
+//
+// 窗口结束后是**正常探测、失败照常计数**：那时 Pod 判未就绪是正确的，它确实还不能服务。
+// 「别杀它」的保护由 loadTimeoutSeconds 提供，那是 controller 侧的判定，不在这里。
+func inProbeSuppressWindow(pod *corev1.Pod, cs *corev1.ContainerStatus, restarted bool, delay time.Duration, now time.Time) bool {
 	if cs == nil || cs.State.Running == nil {
 		return false
 	}
@@ -390,7 +393,7 @@ func inLoadWindow(pod *corev1.Pod, cs *corev1.ContainerStatus, restarted bool, t
 		// 启动时间不可知时宁可探一次：一直跳过会让 Pod 永远拿不到 gate。
 		return false
 	}
-	return now.Sub(started) < timeout
+	return now.Sub(started) < delay
 }
 
 // mainContainerStatus 找出真正提供推理服务的主容器状态。
@@ -444,8 +447,9 @@ func containerHasPort(container *corev1.Container, port int32) bool {
 }
 
 func hasGPURequest(container *corev1.Container) bool {
-	q, ok := container.Resources.Requests[corev1.ResourceName(v1alpha1.ResourceNvidiaGPU)]
-	return ok && !q.IsZero()
+	// 口径与准入校验、容量计算共用一个 helper：limits / requests 只写一边也能认出来
+	// （CR 第 2 轮 #29）。
+	return v1alpha1.GPURequestOf(container) > 0
 }
 
 // slotOf 从 Pod 的 release 标签和名字后缀还原逻辑位置（详细设计 2.3、2.4）。
@@ -472,16 +476,25 @@ func probeBaseURL(pod *corev1.Pod, spec v1alpha1.ModelRolloutSpec) string {
 }
 
 func servicePort(spec v1alpha1.ModelRolloutSpec) int32 {
-	if spec.ServicePort > 0 {
-		return spec.ServicePort
-	}
-	return v1alpha1.DefaultServicePort
+	// 和 analyze / warmup 共用同一个口径（CR 第 2 轮 #9）：探测端口只有一个来源，
+	// 即 CR 的 spec.servicePort，缺省 DefaultServicePort。这里没有模板，传 nil。
+	return v1alpha1.ServicePortOf(nil, spec.ServicePort)
 }
 
-func loadTimeout(spec v1alpha1.ModelRolloutSpec) time.Duration {
-	seconds := spec.LoadTimeoutSeconds
-	if seconds <= 0 {
-		seconds = v1alpha1.DefaultLoadTimeoutSeconds
+// probeInitialDelay 返回容器启动后多久才开始探测（详细设计 5.2 的 L0）。
+//
+// 它只回答「什么时候开始看」，所以宁小勿大；「最多容忍多久不服务」是
+// loadTimeoutSeconds 的事（controller 侧的僵死/超时判定用），两者职责不同，别混用。
+// 早探只是浪费几次请求，探晚了一整轮发布都在瞎等。
+//
+// 0 是合法值，表示容器一起来就探（详细设计 2.2）；CRD 用 +kubebuilder:default=30
+// 给新对象填默认值，所以这里不能再把 0 当成「没设置」去替换成 30，否则
+// 「0 表示立即探测」的语义永远走不到。负数只可能是代码里构造出来的非法对象，
+// 按默认值兜底。
+func probeInitialDelay(spec v1alpha1.ModelRolloutSpec) time.Duration {
+	seconds := spec.ProbeInitialDelaySeconds
+	if seconds < 0 {
+		seconds = v1alpha1.DefaultProbeInitialDelaySeconds
 	}
 	return time.Duration(seconds) * time.Second
 }

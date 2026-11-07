@@ -106,6 +106,7 @@ func (r *Reconciler) abortInFlight(ctx context.Context, cr *modelrolloutv1alpha1
 		return nil
 	}
 	pods := r.podsOfRelease(ctx, cr, release)
+	deleted := 0
 	for i := range pods {
 		p := pods[i]
 		if p.DeletionTimestamp != nil {
@@ -114,6 +115,11 @@ func (r *Reconciler) abortInFlight(ctx context.Context, cr *modelrolloutv1alpha1
 		if err := r.Client.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("controller: 中止发布时删除 %s: %w", p.Name, err)
 		}
+		deleted++
+	}
+	if deleted > 0 {
+		// 3.3：删了 Pod 算进展（abort 的等待窗口因此不会被误判成卡住）。
+		r.markProgress(ctx, cr, r.now())
 	}
 	return nil
 }
@@ -357,6 +363,25 @@ func (r *Reconciler) applyExemption(
 	})
 }
 
+// markProgress 记录本轮有实质进展：推进 lastProgressAt 并清零 reconcileSkips。
+// 详细设计 3.3 末段：lastProgressAt 记最后一次推进时间，控制器重启后从它继续算。
+//
+// 只在这些「真做事」之后调用：写入了 gate condition、预热发出去一波、采到有效点、
+// 建了/删了 Pod、切了 selector、phase 迁移。不写失败只记日志：
+// 进展是尽力记录，记不上最多让下一轮多判一次超时，不该中断本轮已完成的动作。
+func (r *Reconciler) markProgress(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+	now time.Time,
+) {
+	_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		mt := metav1.NewTime(now)
+		st.LastProgressAt = &mt
+		// 真进展把排队豁免次数清零（3.3：任何一次真进展都清）。
+		st.ReconcileSkips = 0
+	})
+}
+
 // touchLastReconcile 是本轮末尾的统一收尾：
 //   - 写 lastReconcileAt / observedGeneration，有进展时推进 lastProgressAt 并清 reconcileSkips（3.3）；
 //   - 按 12.7 刷基准（含全部例外）；
@@ -494,6 +519,16 @@ func (r *Reconciler) baselinePlanFor(
 			retry:        true,
 			rollbackHash: r.releaseFingerprint(entered),
 		}
+
+	case isInFlightPhase(oldPhase) && newPhase == oldPhase &&
+		entered.Spec.ConflictPolicy != modelrolloutv1alpha1.ConflictPolicyReject &&
+		r.specChangedSinceObserved(entered) &&
+		current.Status.PhaseReason == modelrolloutv1alpha1.ReasonSpecConflict:
+		// abort 进行中：canary 还在 terminating，本轮没回到 Idle（4.1 第 560 行要求等它消失）。
+		// 这一轮一个基准都不刷——刷了下一轮 Route 会判「指纹没变」落进稳态，新 spec 发不出去。
+		// 判据用 phaseReason=SpecConflict + phase 没变：reject 也是这个 phaseReason，但它必须
+		// 刷 hash 与 retry，所以在上面用 conflictPolicy 排除掉。
+		return baselinePlan{}
 
 	case newPhase == modelrolloutv1alpha1.PhasePreflight:
 		// 进 Preflight 那一轮：observedReplicas 就是发布期快照（4.1）。
@@ -792,6 +827,10 @@ func (r *Reconciler) podsFor(cr *modelrolloutv1alpha1.ModelRollout) *pod.Manager
 	pm.Namespace = cr.Namespace
 	pm.Name = cr.Name
 	pm.MemoryBytes = cr.Spec.ModelMemoryBytes
+	// ServicePort 是预热的端口来源。不注入的话 pod.Manager 只能猜「容器声明的第一个端口」，
+	// 而模板里经常先声明 metrics 端口、后声明服务端口，猜错就会把预热打到 metrics 上，
+	// 连挂 3 条判 WarmupFailed，一次正常发布直接回滚（CR2 #9）。
+	pm.ServicePort = cr.Spec.ServicePort
 	pm.Now = r.now
 	pm.WarmupPath = cr.Spec.ReadinessPath
 	if pm.WarmupModel == "" {
@@ -856,6 +895,28 @@ func (r *Reconciler) existingCount(
 	release string,
 ) int32 {
 	return int32(len(r.podsOfRelease(ctx, cr, release)))
+}
+
+// ensureReplicas 调 PodManager.EnsureReplicas，并在真的建出 Pod 时记一次进展（3.3：建了 Pod）。
+//
+// 用「建前/建后的副本数」判断有没有真建，而不是看 EnsureReplicas 的返回值：它只回 error，
+// 幂等调用时什么都没建，不算进展。
+func (r *Reconciler) ensureReplicas(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+	rev modelrolloutv1alpha1.ModelRevision,
+	tmpl corev1.PodTemplateSpec,
+	want int32,
+	placements []capacity.Placement,
+) error {
+	before := r.existingCount(ctx, cr, rev.Release)
+	if err := r.podsFor(cr).EnsureReplicas(ctx, rev, tmpl, want, placements); err != nil {
+		return err
+	}
+	if r.existingCount(ctx, cr, rev.Release) > before {
+		r.markProgress(ctx, cr, r.now())
+	}
+	return nil
 }
 
 // replicasOf 取本轮该用的副本数：进行中的阶段用进 Preflight 时的快照，

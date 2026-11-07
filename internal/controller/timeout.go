@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +60,37 @@ func (p Progress) Any() bool {
 	return p.PhaseChanged || p.PodReadinessDelta || p.NewSample || p.StillLoading || p.WarmupAdvanced
 }
 
+// progressNow 汇总这一轮能**即时算出**的「有进展」信号（详细设计 3.3）。
+//
+// 目前只有加载窗口这一条能即时算：其余信号（就绪状态变化、采到新指标、预热条数增加、
+// 建/删 Pod、切 selector）在真正发生的那一轮由 markProgress 直接推进 lastProgressAt，
+// 不需要每轮重新推导，控制器重启后也从 status.lastProgressAt 继续算。
+//
+// 不在这里扫 Pod 会怎样：换版本发布时新 Pod 冷加载 32B 权重，只有 Running 没有 Ready，
+// 默认 progressDeadlineSeconds=600 会被判成卡住，每次发布都在 600 秒被误判超时回滚。
+func (r *Reconciler) progressNow(
+	ctx context.Context,
+	cr *v1alpha1.ModelRollout,
+	now time.Time,
+) Progress {
+	return Progress{StillLoading: r.anyPodStillLoading(ctx, cr, now)}
+}
+
+// isInFlightPhase 返回该阶段是否属于 4.1 第二步说的「进行中的阶段」：
+// Preflight 到 Analysis（含 TrafficShift），不含 Idle、终态、回滚两阶段与 ScaleIn。
+//
+// ScaleIn 单独排除：3.2 跨阶段表明确 abort 规则「phase 不是 ScaleIn」，
+// ScaleIn 的 spec 变更走 G9（停止缩容、把 stable 补回 replicas、回 Idle），不删 canary。
+func isInFlightPhase(p v1alpha1.Phase) bool {
+	switch p {
+	case v1alpha1.PhasePreflight, v1alpha1.PhaseScaleOut, v1alpha1.PhaseWarming,
+		v1alpha1.PhaseTrafficShift, v1alpha1.PhaseAnalysis:
+		return true
+	default:
+		return false
+	}
+}
+
 // 排队豁免的次数上限（详细设计 3.3）。达到之后不再豁免，正常判超时。
 const maxReconcileSkips = 3
 
@@ -87,7 +119,6 @@ func (r *Reconciler) CheckTimeout(cr *v1alpha1.ModelRollout, now time.Time, prog
 	// 不兜的话，一个空字段会被当成「时间到了」，把正常发布推进 Failed。
 	phaseStartedAt := firstMetaTime(status.PhaseStartedAt, status.LastReconcileAt)
 	lastProgressAt := firstMetaTime(status.LastProgressAt, phaseStartedAt)
-	lastReconcileAt := firstMetaTime(status.LastReconcileAt, phaseStartedAt)
 
 	// ---- 1. 首次部署：用 deployDeadlineSeconds 单独计时 ----
 	// 首部署没有旧版本可退，混用 progressDeadline 会被 Pod 事件反复重置，
@@ -129,8 +160,12 @@ func (r *Reconciler) CheckTimeout(cr *v1alpha1.ModelRollout, now time.Time, prog
 	// ---- 5. 排队豁免 ----
 	// 单 worker 串行处理，多个对象同时等探测时，一个对象可能几分钟没被调度到，
 	// 醒来时 now-lastProgressAt 已经超了，但它其实什么都没做错，只是排队。
-	if lastReconcileAt != nil &&
-		now.Sub(lastReconcileAt.Time) > time.Duration(progressDeadline)*time.Second/2 &&
+	//
+	// 前提是真的被处理过：lastReconcileAt 为空说明这一轮是第一次处理，不存在排队，
+	// 不能豁免。用 phaseStartedAt 兜底的话，markProgress 清零 reconcileSkips 之后
+	// 一个从未落过 lastReconcileAt 的现场会被反复豁免，超时永远判不出来。
+	if status.LastReconcileAt != nil &&
+		now.Sub(status.LastReconcileAt.Time) > time.Duration(progressDeadline)*time.Second/2 &&
 		status.ReconcileSkips < maxReconcileSkips {
 		return TimeoutVerdict{Exempted: true}, nil
 	}

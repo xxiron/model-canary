@@ -63,6 +63,107 @@ func podsByRelease(pods *corev1.PodList) map[string][]*corev1.Pod {
 	return out
 }
 
+// ---- 加载窗口与目标 release（3.3 的「有进展」、4.1 的僵死重建排除）----
+
+// containerStillLoading 判断 Pod 是否处在 5.2 的加载窗口内：
+// 容器 Running、没有 terminated 记录、本次启动距今未超过 loadTimeoutSeconds。
+//
+// 这是 3.3 的「有进展」信号之一：控制器读不到容器 CPU/内存用量，只能按启动时长判断。
+// 32B 量化权重冷加载可能超过 300 秒，这段时间 Pod 只有 Running 没有 Ready，
+// 只按就绪状态会判成卡住。Pod 反复重启不算进展，restartCount 那条由 restartUnchanged 补。
+func containerStillLoading(p *corev1.Pod, now time.Time, loadTimeout time.Duration) bool {
+	if p.Status.Phase == corev1.PodPending {
+		return false
+	}
+	sawTerminated := false
+	running := false
+	for i := range p.Status.ContainerStatuses {
+		cs := &p.Status.ContainerStatuses[i]
+		if cs.State.Terminated != nil || cs.LastTerminationState.Terminated != nil {
+			sawTerminated = true
+		}
+		if cs.State.Running != nil {
+			running = true
+			if now.Sub(cs.State.Running.StartedAt.Time) > loadTimeout {
+				return false
+			}
+		}
+	}
+	return running && !sawTerminated
+}
+
+// restartCountOf 累加 Pod 所有容器的重启次数。
+func restartCountOf(p *corev1.Pod) int32 {
+	var n int32
+	for i := range p.Status.ContainerStatuses {
+		n += p.Status.ContainerStatuses[i].RestartCount
+	}
+	return n
+}
+
+// restartUnchanged 判断 restartCount 与 status.probeState 里记的快照是否一致（3.3：restartCount 未涨）。
+//
+// 快照缺失时退一步：restartCount 为 0 等价于「还没观察到任何重启」，可以算作未涨；
+// 非 0 时没有基线算不出速率，保守地不当作加载窗口——Pod 反复重启不算进展。
+func restartUnchanged(cr *v1alpha1.ModelRollout, p *corev1.Pod) bool {
+	restarts := restartCountOf(p)
+	slot, ok := pod.SlotOf(p)
+	if !ok {
+		return restarts == 0
+	}
+	snapshot := cr.Status.ProbeState[slot.String()].RestartSnapshot
+	if snapshot == nil {
+		return restarts == 0
+	}
+	return snapshot.Count == restarts
+}
+
+// targetRelease 取本轮观察加载窗口的 release：
+// activeRelease（本次发布）优先，status 还没写时退到 stableRelease，再退到 spec 对应的 release。
+func targetRelease(cr *v1alpha1.ModelRollout) string {
+	if cr.Status.ActiveRelease != "" {
+		return cr.Status.ActiveRelease
+	}
+	if cr.Status.StableRelease != "" {
+		return cr.Status.StableRelease
+	}
+	tmpl, err := cr.Spec.PodTemplate()
+	if err != nil || tmpl == nil {
+		return ""
+	}
+	rev, err := revisionFromTemplate(cr.Spec.Revision, tmpl)
+	if err != nil {
+		return ""
+	}
+	return rev.Release
+}
+
+// anyPodStillLoading 扫目标 release 的 Pod，判断是否还有 Pod 处在加载窗口内（3.3）。
+//
+// 任意一个满足「容器 Running、restartCount 与快照一致、无 terminated、本次启动未超
+// loadTimeoutSeconds」就算本轮有进展，不判超时。
+func (r *Reconciler) anyPodStillLoading(
+	ctx context.Context,
+	cr *v1alpha1.ModelRollout,
+	now time.Time,
+) bool {
+	release := targetRelease(cr)
+	if release == "" {
+		return false
+	}
+	loadTimeout := time.Duration(secondsOrDefault(cr.Spec.LoadTimeoutSeconds,
+		v1alpha1.DefaultLoadTimeoutSeconds)) * time.Second
+	for _, p := range r.livePodsOfRelease(ctx, cr, release) {
+		if !containerStillLoading(p, now, loadTimeout) {
+			continue
+		}
+		if restartUnchanged(cr, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // readyCount 数某个 release 里 gate 为 True 且不在删除中的 Pod 数。
 //
 // 可服务只看 gate（详细设计 5.2）：注入 readinessGates 之后 kubelet 会把 Ready 与 gate 对齐，
@@ -197,10 +298,14 @@ func declaredMemoryBytes(p *corev1.Pod) int64 {
 }
 
 // requestsGPU 判断 Pod 是否申请了 nvidia.com/gpu。
+// requestsGPU 判断 Pod 是否申请了 nvidia.com/gpu。
+//
+// 用 v1alpha1.GPURequestOf 统一口径（limits 与 requests 都看、取较大值），
+// 不要只读 Limits：用户可能只写 requests，k8s 会把 extended resource 的 limits
+// 补成等于 requests，但构造出来的 Pod 对象上未必有 limits，只读一边会漏判。
 func requestsGPU(p *corev1.Pod) bool {
 	for i := range p.Spec.Containers {
-		if _, ok := p.Spec.Containers[i].Resources.Limits[
-			corev1.ResourceName(v1alpha1.ResourceNvidiaGPU)]; ok {
+		if v1alpha1.GPURequestOf(&p.Spec.Containers[i]) > 0 {
 			return true
 		}
 	}

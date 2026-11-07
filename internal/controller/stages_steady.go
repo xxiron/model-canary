@@ -150,7 +150,7 @@ func (r *Reconciler) alignReplicas(
 			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonReplicaShortfall, message)
 			return nil
 		}
-		return r.podsFor(cr).EnsureReplicas(ctx, rev, tmpl, want, plan.Assignments)
+		return r.ensureReplicas(ctx, cr, rev, tmpl, want, plan.Assignments)
 
 	case existing > want:
 		if _, err := r.shrinkRelease(ctx, cr, rev.Release, want); err != nil {
@@ -418,7 +418,7 @@ func (r *Reconciler) runScaling(
 			// phase 保持 Idle，等用户加卡或改小 replicas（4.8）。
 			return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 		}
-		if err := r.podsFor(cr).EnsureReplicas(ctx, stableRev, *stableTmpl, want, plan.Assignments); err != nil {
+		if err := r.ensureReplicas(ctx, cr, stableRev, *stableTmpl, want, plan.Assignments); err != nil {
 			return ReconcileResult{}, err
 		}
 		if err := r.setCapacityCondition(ctx, cr, true, "", ""); err != nil {
@@ -474,6 +474,23 @@ func (r *Reconciler) runManualRollback(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) (ReconcileResult, error) {
+	// A2/3.3：回滚两阶段也要走超时判定。
+	// route.go 对 IsRollback() 只回 PathManualRollback，而只有 advance 调 CheckTimeout；
+	// 不在这里补一次的话，回滚卡死永远不会转 Failed，整个对象就停在那里。
+	// 3.2 的出口：RollingBack / Rebuilding 超时 → Failed，reason=Timeout（总超时同理）。
+	now := r.now()
+	verdict, err := r.CheckTimeout(cr, now, r.progressNow(ctx, cr, now))
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	if verdict.Exempted {
+		r.applyExemption(ctx, cr, now)
+		return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
+	}
+	if verdict.TimedOut {
+		return r.onTimeout(ctx, cr, verdict)
+	}
+
 	switch {
 	case cr.Status.Phase.IsRollback():
 		// 4.5/3.2：回滚期间 spec 变更一律拒绝，只发 reason 为 SpecConflict 的 Event。

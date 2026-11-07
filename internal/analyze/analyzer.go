@@ -24,6 +24,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,11 +34,6 @@ import (
 	"github.com/sjx/model-rollout/api/v1alpha1"
 	"github.com/sjx/model-rollout/internal/clock"
 )
-
-
-// metricsPort 是 vLLM 容器的 /metrics 端口（详细设计 2.2 的 servicePort 默认值）。
-// 采样直连 PodIP，不走 Service。
-const metricsPort = "8000"
 
 // defaultMetricsTimeout 是单次拉 /metrics 的默认超时。
 // 采样间隔是 10 秒（详细设计 5.3），单轮要在间隔内结束，所以取 4 秒。
@@ -99,10 +95,23 @@ type Analyzer1 struct {
 	Clock clock.Clock
 	// Client 是拉 /metrics 用的 HTTP 客户端，nil 时用内置的受控客户端。
 	Client *http.Client
+	// MetricsPort 是拉 /metrics 的端口。0 表示用 v1alpha1.DefaultServicePort。
+	// Reconciler 在调用 Sample 前按 CR 的 spec.servicePort 设置它。
+	//
+	// Analyzer1 是单例，所以这里存的是「最近一次设置的 CR 的端口」——
+	// 单 worker 串行调用时不冲突；若将来把 MaxConcurrentReconciles 调大，
+	// 必须改成通过 Sample 参数或 pod 注解传递（Sample 的签名受接口约束，改不了）。
+	MetricsPort int32
 
-	// mu 保护 prev。Reconciler 可能并发调用 Sample，同一份差分状态不能被两个
-	// 采样点同时读改写，否则两次采样会从同一个基线出发重复计数。
+	// mu 保护 prev 和 gen。Reconciler 可能并发调用 Sample，同一份差分状态不能被
+	// 两个采样点同时读改写，否则两次采样会从同一个基线出发重复计数。
+	//
+	// 锁只覆盖状态读写，不覆盖抓取：HTTP 最长 4 秒 × 分片，持锁做 IO 会让并发
+	// Sample 串行排队（CR 第 2 轮 #22）。
 	mu sync.Mutex
+	// gen 是 prev 的版本号，每次写基线加一。Sample 抓取前记下它，写回前比较：
+	// 抓取期间基线被别的 goroutine 改过时不能拿旧快照做差。
+	gen uint64
 	// prev 是每个 Pod 上一轮抓取的累计快照，histogram 差分要用（详细设计 5.3）。
 	// 键是 Pod UID。Analyzer1 被所有 ModelRollout 共用，所以只能增改本次出现的 Pod，
 	// 不能整体替换，否则两个发布交替采样会互相清掉基线。
@@ -133,6 +142,11 @@ type podSample struct {
 //
 // 只有整个点全部成功才更新差分基线；采集失败的点不更新，下一个点覆盖整个空档。
 // 更新时只动本次出现的 Pod，不整体替换状态：Analyzer1 是单例，多发布共用。
+//
+// 锁的范围（CR 第 2 轮 #22）：只保护 prev 的读改写，不覆盖 HTTP。
+// 抓取最长 4 秒、还要等分片，持锁做 IO 会让并发调用排队；串行时间还会叠乘。
+// 代价是两次并发采样可能从同一个基线出发，这是可以接受的：调用方本来就按
+// 11~13 秒一个点串行采样，并发只发生在同一轮的重复调用上。
 func (a *Analyzer1) Sample(ctx context.Context, pods []*corev1.Pod, rules []v1alpha1.MetricRule) Sample {
 	now := a.now()
 
@@ -145,42 +159,85 @@ func (a *Analyzer1) Sample(ctx context.Context, pods []*corev1.Pod, rules []v1al
 		return Sample{Collected: true, TakenAt: now}
 	}
 
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	// 1. 锁内只读出基线副本和它的版本号，立刻解锁。
+	baseline, generation := a.baselineSnapshot()
 
+	// 2. 抓取在锁外做。
 	scraped, err := a.scrapeAll(ctx, pods)
 	if err != nil {
 		// 拉不到数据：这个点不达标。基线不动，让下一个成功点覆盖整个空档，
 		// 否则失败期间的请求会从分布里凭空消失。
+		a.mu.Lock()
 		a.pruneLocked(now)
+		a.mu.Unlock()
 		return Sample{TakenAt: now}
 	}
 
-	cur := scraped
+	// 3. 锁内比对并写新基线：这一段只有纯计算和 Map 读改写，没有 IO。
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	// 抓取期间基线被别的 goroutine 改过：抓取前的快照已经过时，不能拿它做差
+	// （同一个区间会被重复计数，或者算出负差值）。以当前值为准重算一次。
+	if a.gen != generation {
+		baseline = clonePrev(a.prev)
+	}
 
 	// 有 histogram 规则但还没有上一轮快照：首个点，或观察期内新补出来的 Pod。
 	// 没有前值可差，整个点丢弃，同时把所有 Pod 重新基线化，从下一个点起算（详细设计 5.3）。
-	if needsHistogramBaseline(rules) && !a.baselinesReady(cur, rules) {
-		a.updateLocked(cur, now)
+	if needsHistogramBaseline(rules) && !baselinesReady(scraped, rules, baseline) {
+		a.updateLocked(scraped, now)
 		return Sample{TakenAt: now}
 	}
 
 	values := make([]v1alpha1.MetricValue, 0, len(rules))
 	for _, rule := range rules {
-		value, err := a.evaluateRule(rule, cur)
+		value, err := a.evaluateRule(rule, scraped, baseline)
 		if err != nil {
 			// 累计值回退、桶边界变化、区间内没有观测：这些情况下旧基线已经不能再用，
 			// 直接重新基线化；其余错误（缺指标等）保留旧基线，让下一个点覆盖空档。
 			if rebaseline(err) {
-				a.updateLocked(cur, now)
+				a.updateLocked(scraped, now)
 			}
 			return Sample{TakenAt: now}
 		}
 		values = append(values, v1alpha1.MetricValue{Name: rule.Name, Value: value})
 	}
 
-	a.updateLocked(cur, now)
+	a.updateLocked(scraped, now)
 	return Sample{Collected: true, TakenAt: now, Values: values}
+}
+
+// baselineSnapshot 在锁内复制一份当前基线并取出版本号，调用方拿到后立刻解锁做 IO。
+//
+// 只复制 Map 本身，不深拷贝每个 podSample：写基线只替换指针，不会原地改
+// podSample 里的 histogram/count/gauge（updateLocked 只改 seenAt 这个字段，
+// 而且改的是本次新抓的对象）。所以解锁之后读这份副本不会和写者竞争。
+func (a *Analyzer1) baselineSnapshot() (map[string]*podSample, uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return clonePrev(a.prev), a.gen
+}
+
+// clonePrev 复制基线的 Map 结构。
+func clonePrev(prev map[string]*podSample) map[string]*podSample {
+	if len(prev) == 0 {
+		return nil
+	}
+	out := make(map[string]*podSample, len(prev))
+	for key, sample := range prev {
+		out[key] = sample
+	}
+	return out
+}
+
+// metricsPort 返回拉 /metrics 的端口。
+// Reconciler 按 CR 的 spec.servicePort 注入 MetricsPort（详细设计 2.2），
+// 走 api 包的同一个 helper，保证和 probe / warmup 的口径完全一致（CR 第 2 轮 #9）。
+// MetricsPort 为 0（没注入）时 helper 退回 v1alpha1.DefaultServicePort；采样只看 Pod，
+// 没有模板可参考，所以传 nil。
+func (a *Analyzer1) metricsPort() int32 {
+	return v1alpha1.ServicePortOf(nil, a.MetricsPort)
 }
 
 // Judge 实现 Analyzer。
@@ -293,7 +350,7 @@ func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample,
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	url := "http://" + net.JoinHostPort(ip, metricsPort) + "/metrics"
+	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(int(a.metricsPort()))) + "/metrics"
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -319,13 +376,14 @@ func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample,
 }
 
 // evaluateRule 按一条规则算这个点的实测值，单位与规则的 Unit 一致。
-func (a *Analyzer1) evaluateRule(rule v1alpha1.MetricRule, cur map[string]*podSample) (int64, error) {
+// prev 是抓取前（或抓取期间被改过后重新取的）基线副本，见 Sample 的锁划分。
+func (a *Analyzer1) evaluateRule(rule v1alpha1.MetricRule, cur, prev map[string]*podSample) (int64, error) {
 	if rule.QuantilePercent == 0 {
 		// quantilePercent 为 0：直接读 gauge（详细设计 2.2）。
 		return gaugeValue(rule, cur)
 	}
 	// 1 到 100：按 histogram 的 bucket 插值。
-	return a.histogramValue(rule, cur)
+	return a.histogramValue(rule, cur, prev)
 }
 
 // gaugeValue 直接读 gauge。
@@ -351,7 +409,7 @@ func gaugeValue(rule v1alpha1.MetricRule, cur map[string]*podSample) (int64, err
 }
 
 // histogramValue 先差分、再按 le 合并各 Pod、最后插值（详细设计 5.3）。
-func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur map[string]*podSample) (int64, error) {
+func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur, prev map[string]*podSample) (int64, error) {
 	base := histogramBase(rule.Name)
 
 	var (
@@ -363,11 +421,11 @@ func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur map[string]*pod
 		if !ok {
 			return 0, fmt.Errorf("%w: %s", errNoMetric, base)
 		}
-		prev, ok := a.prev[key]
+		before, ok := prev[key]
 		if !ok {
 			return 0, fmt.Errorf("%w: %s", errNoBaseline, base)
 		}
-		prevBuckets, ok := prev.histograms[base]
+		prevBuckets, ok := before.histograms[base]
 		if !ok {
 			return 0, fmt.Errorf("%w: %s", errNoBaseline, base)
 		}
@@ -377,7 +435,7 @@ func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur map[string]*pod
 			return 0, fmt.Errorf("%s: %w", base, err)
 		}
 
-		countDiff := sample.counts[base] - prev.counts[base]
+		countDiff := sample.counts[base] - before.counts[base]
 		if countDiff < -1e-9 {
 			return 0, fmt.Errorf("%s: %w", base, errCounterReset)
 		}
@@ -417,7 +475,7 @@ func needsHistogramBaseline(rules []v1alpha1.MetricRule) bool {
 
 // baselinesReady 检查每条 histogram 规则在每个 Pod 上都有上一轮快照。
 // 当前抓取缺这条指标时交给 evaluateRule 按「采不到数据」处理，不在这里当成没基线。
-func (a *Analyzer1) baselinesReady(cur map[string]*podSample, rules []v1alpha1.MetricRule) bool {
+func baselinesReady(cur map[string]*podSample, rules []v1alpha1.MetricRule, prev map[string]*podSample) bool {
 	for _, rule := range rules {
 		if rule.QuantilePercent == 0 {
 			continue
@@ -427,8 +485,8 @@ func (a *Analyzer1) baselinesReady(cur map[string]*podSample, rules []v1alpha1.M
 			if sample.histograms[base] == nil {
 				continue
 			}
-			prev, ok := a.prev[key]
-			if !ok || prev.histograms[base] == nil {
+			before, ok := prev[key]
+			if !ok || before.histograms[base] == nil {
 				return false
 			}
 		}
@@ -443,7 +501,7 @@ func rebaseline(err error) bool {
 		errors.Is(err, errNoObservations)
 }
 
-// updateLocked 把本次抓取的快照合并进差分状态。
+// updateLocked 把本次抓取的快照合并进差分状态。调用方必须持有 a.mu。
 //
 // 只更新本次出现的 Pod，不清掉其它 ModelRollout 的状态：Analyzer1 是 Reconciler
 // 里的单例，两个发布交替采样时不能互相冲掉基线。
@@ -455,6 +513,7 @@ func (a *Analyzer1) updateLocked(cur map[string]*podSample, now time.Time) {
 		sample.seenAt = now
 		a.prev[key] = sample
 	}
+	a.gen++
 	a.pruneLocked(now)
 }
 

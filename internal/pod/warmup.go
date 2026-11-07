@@ -77,7 +77,7 @@ func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, 
 		return warmResult{key: key, state: st}
 	}
 
-	port := warmupPort(p)
+	port := m.warmupPort(p)
 	if p.Status.PodIP == "" || port <= 0 {
 		// 还没拿到 IP，下一轮再说；这一轮两个计数都不动。
 		return warmResult{key: key, state: st}
@@ -187,15 +187,11 @@ func (m *Manager) httpClient() *http.Client {
 	return http.DefaultClient
 }
 
-// warmupPort 取容器声明的端口：servicePort 必须声明在容器端口里（详细设计 8.3），
-// 找不到就退回默认值。
-func warmupPort(p *corev1.Pod) int32 {
-	for _, c := range p.Spec.Containers {
-		for _, port := range c.Ports {
-			if port.ContainerPort > 0 {
-				return port.ContainerPort
-			}
-		}
-	}
-	return v1alpha1.DefaultServicePort
+// warmupPort 返回预热要连的端口：CR 的 spec.servicePort，不是「容器第一个端口」。
+//
+// Pod 上只有 PodSpec，没有 CR 的 spec，所以 servicePort 由 Reconciler 填进
+// Manager.ServicePort。统一走 api.ServicePortOf，和探测、采样共用同一个口径
+// （CR 第 2 轮 #9：之前取容器第一个 ContainerPort，servicePort=8080 时预热打到 8000）。
+func (m *Manager) warmupPort(p *corev1.Pod) int32 {
+	return v1alpha1.ServicePortOf(&corev1.PodTemplateSpec{Spec: p.Spec}, m.ServicePort)
 }

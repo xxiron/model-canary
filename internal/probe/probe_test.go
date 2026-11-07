@@ -30,6 +30,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -37,7 +38,7 @@ import (
 )
 
 // 这些用例对应详细设计 5.2 的就绪判定流程图和 8.2 的退避策略。
-// 每条用例都盯死一个判据，尤其是两个计数器独立、加载窗口跳过、
+// 每条用例都盯死一个判据，尤其是两个计数器独立、初始抑制窗口跳过、
 // 以及「哪些失败才算传输层失败」这三处最容易写串的地方。
 
 // ---- 假 vLLM ----
@@ -184,8 +185,8 @@ func (f *fakeVLLM) handleProbe(w http.ResponseWriter, r *http.Request) {
 
 // ---- 造 Pod 与 spec ----
 
-// newPod 造一个「已经跑过加载窗口、容器就绪」的 Pod。
-// StartedAt 往前推 2 小时，保证不在 loadTimeoutSeconds 的加载窗口内（详细设计 5.2）。
+// newPod 造一个「已经过了初始抑制窗口、容器就绪」的 Pod。
+// StartedAt 往前推 2 小时，保证不在 probeInitialDelaySeconds 的抑制窗口内（详细设计 5.2）。
 func newPod(uid, release string, index int32, ip string, port int32) *corev1.Pod {
 	started := time.Now().Add(-2 * time.Hour)
 	return &corev1.Pod{
@@ -216,14 +217,19 @@ func newPod(uid, release string, index int32, ip string, port int32) *corev1.Pod
 	}
 }
 
-// testSpec 是探测用的 spec：TTFT 阈值 500 毫秒，加载窗口 60 秒。
+// testSpec 是探测用的 spec：TTFT 阈值 500 毫秒。
+//
+// 两个参数故意差得很远（详细设计 5.2 的 D0）：初始抑制窗口 60 秒，「最多容忍多久不服务」
+// 1200 秒。任何一处把 loadTimeoutSeconds 当成探测抑制窗口用，都会让
+// 「抑制窗口到期后开始探测」的用例失败，而不是悄悄跑偏。
 func testSpec(port int32) v1alpha1.ModelRolloutSpec {
 	return v1alpha1.ModelRolloutSpec{
-		Replicas:            1,
-		ServicePort:         port,
-		ReadinessPath:       v1alpha1.ReadinessPathChatCompletions,
-		ReadinessTTFTMillis: 500,
-		LoadTimeoutSeconds:  60,
+		Replicas:                 1,
+		ServicePort:              port,
+		ReadinessPath:            v1alpha1.ReadinessPathChatCompletions,
+		ReadinessTTFTMillis:      500,
+		LoadTimeoutSeconds:       1200,
+		ProbeInitialDelaySeconds: 60,
 	}
 }
 
@@ -525,15 +531,15 @@ func TestSuccessClearsStreaks(t *testing.T) {
 	}
 }
 
-// ---- 加载窗口 ----
+// ---- 初始抑制窗口（详细设计 5.2 的 L0 / D0） ----
 
-// 加载窗口内跳过探测，两个计数都不动（详细设计 5.2）。
-// 加载期端口行为随启动路径不同，照常探会攒失败。
-func TestLoadWindowSkipsProbe(t *testing.T) {
+// 抑制窗口内跳过探测，两个计数都不动（详细设计 5.2）。
+// 引擎还没起来时端口行为随启动路径不同，照常探会攒失败。
+func TestProbeSuppressWindowSkipsProbe(t *testing.T) {
 	f := newFakeVLLM(t)
 	ip, port := f.addr()
 	spec := testSpec(port)
-	spec.LoadTimeoutSeconds = 1200
+	spec.ProbeInitialDelaySeconds = 60
 	pod := newPod("uid-1", "rel-1", 0, ip, port)
 	pod.Status.StartTime = &metav1.Time{Time: time.Now().Add(-5 * time.Second)}
 	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: time.Now().Add(-5 * time.Second)}
@@ -548,29 +554,29 @@ func TestLoadWindowSkipsProbe(t *testing.T) {
 	cur := got.States["rel-1/0"]
 
 	if cur.ProbeFailStreak != 2 || cur.ProbeDegradeStreak != 3 {
-		t.Fatalf("加载窗口内两个计数都不能动，got fail=%d degrade=%d",
+		t.Fatalf("抑制窗口内两个计数都不能动，got fail=%d degrade=%d",
 			cur.ProbeFailStreak, cur.ProbeDegradeStreak)
 	}
 	if f.modelHitsCount() != 0 || f.probeHitsCount() != 0 {
-		t.Fatalf("加载窗口内不该发任何请求，models=%d probes=%d", f.modelHitsCount(), f.probeHitsCount())
+		t.Fatalf("抑制窗口内不该发任何请求，models=%d probes=%d", f.modelHitsCount(), f.probeHitsCount())
 	}
-	if !strings.Contains(res.Reason, "加载窗口") {
-		t.Fatalf("reason = %q, want mention 加载窗口", res.Reason)
+	if !strings.Contains(res.Reason, "初始抑制窗口") {
+		t.Fatalf("reason = %q, want mention 初始抑制窗口", res.Reason)
 	}
 	if !res.Ready {
-		t.Fatal("已经探测成功过的位置在加载窗口内应保留可用结论（避免控制器重启把 gate 翻掉）")
+		t.Fatal("已经探测成功过的位置在抑制窗口内应保留可用结论（避免控制器重启把 gate 翻掉）")
 	}
 	if cur.RestartSnapshot == nil || cur.RestartSnapshot.SeenAt == nil {
-		t.Fatal("加载窗口内仍要更新 restartSnapshot（详细设计 5.4）")
+		t.Fatal("抑制窗口内仍要更新 restartSnapshot（详细设计 5.4）")
 	}
 }
 
-// 冷启动 Pod 还在加载窗口内时既不该探测，也不该判可服务。
-func TestLoadWindowColdPodNotReady(t *testing.T) {
+// 冷启动 Pod 还在抑制窗口内时既不该探测，也不该判可服务。
+func TestProbeSuppressWindowColdPodNotReady(t *testing.T) {
 	f := newFakeVLLM(t)
 	ip, port := f.addr()
 	spec := testSpec(port)
-	spec.LoadTimeoutSeconds = 1200
+	spec.ProbeInitialDelaySeconds = 60
 	pod := newPod("uid-1", "rel-1", 0, ip, port)
 	pod.Status.StartTime = &metav1.Time{Time: time.Now()}
 	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: time.Now()}
@@ -579,23 +585,23 @@ func TestLoadWindowColdPodNotReady(t *testing.T) {
 	res := onlyResult(t, got)
 
 	if res.Ready {
-		t.Fatal("从没成功过、还在加载窗口内的位置不能判可服务")
+		t.Fatal("从没成功过、还在抑制窗口内的位置不能判可服务")
 	}
 	cur := got.States["rel-1/0"]
 	if cur.ProbeFailStreak != 0 || cur.ProbeDegradeStreak != 0 {
-		t.Fatalf("加载窗口内两个计数都不能动，got %+v", cur)
+		t.Fatalf("抑制窗口内两个计数都不能动，got %+v", cur)
 	}
 	if f.probeHitsCount() != 0 {
-		t.Fatal("加载窗口内不该发探测请求")
+		t.Fatal("抑制窗口内不该发探测请求")
 	}
 }
 
-// restartCount 涨了说明容器重启过，本次启动不再是加载窗口，要照常探测。
-func TestRestartCountIncreaseLeavesLoadWindow(t *testing.T) {
+// restartCount 涨了说明容器重启过，本次启动不再是初始抑制窗口，要照常探测。
+func TestRestartCountIncreaseLeavesSuppressWindow(t *testing.T) {
 	f := newFakeVLLM(t)
 	ip, port := f.addr()
 	spec := testSpec(port)
-	spec.LoadTimeoutSeconds = 1200
+	spec.ProbeInitialDelaySeconds = 60
 	pod := newPod("uid-1", "rel-1", 0, ip, port)
 	pod.Status.ContainerStatuses[0].RestartCount = 1
 	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: time.Now().Add(-5 * time.Second)}
@@ -606,10 +612,181 @@ func TestRestartCountIncreaseLeavesLoadWindow(t *testing.T) {
 	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
 
 	if f.probeHitsCount() == 0 {
-		t.Fatal("restartCount 涨了就不在加载窗口内，必须照常探测")
+		t.Fatal("restartCount 涨了就不在抑制窗口内，必须照常探测")
 	}
 	if !onlyResult(t, got).Ready {
 		t.Fatal("探测通过就应判可服务")
+	}
+}
+
+// 抑制窗口的长度必须由 probeInitialDelaySeconds 决定，而不是 loadTimeoutSeconds。
+//
+// 场景：Pod 启动后第 20 秒（probeInitialDelaySeconds=30，loadTimeoutSeconds=1200）
+// 一个请求都不该发；第 40 秒必须开始探测。如果实现误用了 loadTimeoutSeconds，
+// 第 40 秒仍会被当成「加载中」跳过，这条用例就会挂——两个值差 40 倍，正好能分辨。
+func TestProbeSuppressedOnlyDuringInitialDelay(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	spec.ProbeInitialDelaySeconds = 30
+	spec.LoadTimeoutSeconds = 1200
+
+	started := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	pod.Status.StartTime = &metav1.Time{Time: started}
+	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: started}
+
+	// 第 20 秒：仍在 30 秒的初始抑制窗口内。
+	early := &Prober1{Now: func() time.Time { return started.Add(20 * time.Second) }}
+	got := mustProbe(t, early, []*corev1.Pod{pod}, spec, nil)
+	if f.modelHitsCount() != 0 || f.probeHitsCount() != 0 {
+		t.Fatalf("初始抑制窗口内不该发请求，models=%d probes=%d", f.modelHitsCount(), f.probeHitsCount())
+	}
+	if onlyResult(t, got).Ready {
+		t.Fatal("从没成功过的冷启动 Pod 在抑制窗口内不能判可服务")
+	}
+
+	// 第 40 秒：抑制窗口已过，必须开始探测（远没到 loadTimeoutSeconds=1200）。
+	late := &Prober1{Now: func() time.Time { return started.Add(40 * time.Second) }}
+	got = mustProbe(t, late, []*corev1.Pod{pod}, spec, nil)
+	if f.probeHitsCount() == 0 {
+		t.Fatal("抑制窗口到期后必须开始探测；这里没有请求说明用错了参数（还在按 loadTimeoutSeconds 抑制）")
+	}
+	if !onlyResult(t, got).Ready {
+		t.Fatal("探测通过就应判可服务")
+	}
+}
+
+// probeInitialDelaySeconds=0 表示容器一起来就探（详细设计 2.2）。
+// loadTimeoutSeconds 仍设成 1200：用错参数的话 Pod 会被当成「加载中」而不发请求。
+func TestProbeInitialDelayZeroProbesImmediately(t *testing.T) {
+	cases := []struct {
+		name   string
+		delay  int32
+		offset time.Duration
+	}{
+		{name: "0 表示立即探测", delay: 0, offset: 0},
+		{name: "1 秒窗口在第 2 秒已过", delay: 1, offset: 2 * time.Second},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeVLLM(t)
+			ip, port := f.addr()
+			spec := testSpec(port)
+			spec.ProbeInitialDelaySeconds = tc.delay
+			spec.LoadTimeoutSeconds = 1200
+
+			started := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
+			pod := newPod("uid-1", "rel-1", 0, ip, port)
+			pod.Status.StartTime = &metav1.Time{Time: started}
+			pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: started}
+
+			p := &Prober1{Now: func() time.Time { return started.Add(tc.offset) }}
+			got := mustProbe(t, p, []*corev1.Pod{pod}, spec, nil)
+
+			if f.probeHitsCount() == 0 {
+				t.Fatalf("probeInitialDelaySeconds=%d、启动后 %v，必须已经发出探测；"+
+					"没有请求说明把 loadTimeoutSeconds 当成了抑制窗口", tc.delay, tc.offset)
+			}
+			if !onlyResult(t, got).Ready {
+				t.Fatal("探测通过就应判可服务")
+			}
+		})
+	}
+}
+
+// ---- GPU 口径（详细设计 8.3 / CR 第 2 轮 #29） ----
+
+// GPURequestOf 的契约：limits 和 requests 都看，取较大值。
+//
+// extended resource 在 k8s 里 limits 必须等于 requests（API 强制），但用户可能只写一边；
+// 三处旧口径里准入校验只看 limits、容量占用只看 requests，只写 requests 的模板
+// 能通过准入却被当成「没申请卡」。这里把两种写法、以及理论上不该出现的不一致都钉死。
+func TestGPURequestOfPrefersLimitsAndFallsBackToRequests(t *testing.T) {
+	gpu := corev1.ResourceName(v1alpha1.ResourceNvidiaGPU)
+	quantity := func(s string) resource.Quantity {
+		if s == "" {
+			return resource.Quantity{}
+		}
+		return resource.MustParse(s)
+	}
+
+	cases := []struct {
+		name     string
+		limits   string
+		requests string
+		want     int64
+	}{
+		{name: "两边都没写", limits: "", requests: "", want: 0},
+		{name: "只写 limits", limits: "1", requests: "", want: 1},
+		{name: "只写 requests", limits: "", requests: "1", want: 1},
+		{name: "两边相等（正常形态）", limits: "1", requests: "1", want: 1},
+		{name: "limits 更大时取 limits", limits: "2", requests: "1", want: 2},
+		{name: "requests 更大时取 requests", limits: "1", requests: "2", want: 2},
+		{name: "显式写 0", limits: "0", requests: "0", want: 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &corev1.Container{Name: "vllm"}
+			if tc.limits != "" {
+				c.Resources.Limits = corev1.ResourceList{gpu: quantity(tc.limits)}
+			}
+			if tc.requests != "" {
+				c.Resources.Requests = corev1.ResourceList{gpu: quantity(tc.requests)}
+			}
+			if got := v1alpha1.GPURequestOf(c); got != tc.want {
+				t.Fatalf("GPURequestOf(limits=%q, requests=%q) = %d，期望 %d",
+					tc.limits, tc.requests, got, tc.want)
+			}
+		})
+	}
+
+	if got := v1alpha1.GPURequestOf(nil); got != 0 {
+		t.Fatalf("nil 容器必须按 0 计，得到 %d", got)
+	}
+
+	// Pod 级汇总也必须走同一个 helper：一个容器只写 limits、另一个只写 requests，
+	// 合计应是 2。旧实现只看 limits 会得到 1，容量判断会少算一张卡。
+	tmpl := &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+		{Name: "a", Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{gpu: quantity("1")},
+		}},
+		{Name: "b", Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{gpu: quantity("1")},
+		}},
+	}}}
+	if got := v1alpha1.GPURequest(tmpl); got != 2 {
+		t.Fatalf("GPURequest 应把两个容器各 1 张都算进去（合计 2），得到 %d", got)
+	}
+}
+
+// mainContainerStatus 找主容器时也要用统一口径：只写 requests 的容器同样算申请了卡。
+func TestMainContainerDetectedByRequestsOnlyGPU(t *testing.T) {
+	spec := testSpec(v1alpha1.DefaultServicePort)
+	pod := newPod("uid-1", "rel-1", 0, "10.0.0.1", v1alpha1.DefaultServicePort)
+	pod.Spec.Containers = []corev1.Container{
+		{Name: "sidecar", Image: "busybox:1.36"},
+		{
+			Name:  "vllm",
+			Image: "vllm:test",
+			// 故意不声明端口、只写 requests：旧实现按 limits 找不到主容器。
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceName(v1alpha1.ResourceNvidiaGPU): resource.MustParse("1"),
+				},
+			},
+		},
+	}
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{
+		{Name: "sidecar", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+		{Name: "vllm", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+	}
+
+	cs := mainContainerStatus(pod, spec)
+	if cs == nil || cs.Name != "vllm" {
+		t.Fatalf("mainContainerStatus 应按 requests 里的 nvidia.com/gpu 选中 vllm 容器，得到 %+v", cs)
 	}
 }
 

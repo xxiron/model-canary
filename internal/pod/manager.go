@@ -34,7 +34,6 @@ import (
 	"github.com/sjx/model-rollout/internal/capacity"
 )
 
-
 // 本包的几个前置条件错误。都是配置/入参问题，重试不会变好，调用方按 ApiError 或 Failed 处理。
 var (
 	// ErrRolloutNameMissing 表示算不出 Pod 名前缀：Manager.Name 为空，模板和 Pod 上也没有 name 标签。
@@ -82,6 +81,13 @@ type Manager struct {
 	// WarmupModel 是请求体的 model 字段；空时用 "model"。
 	// 正式路径应由调用方用 GET /v1/models 的返回填进来（5.2 的 <id>）。
 	WarmupModel string
+	// ServicePort 是 CR 的 spec.servicePort：预热直连 PodIP 的这个端口（详细设计 2.2、8.3）。
+	// Pod 上没有这个信息，只能由 Reconciler 每轮从 CR 填进来；0 表示还没填，
+	// 此时退回「模板里唯一声明的端口」，再没有就用 DefaultServicePort（见 api.ServicePortOf）。
+	//
+	// 不能取「容器第一个声明的端口」：Pod 里可能还有 metrics/管理端口的 sidecar，
+	// 那样预热会打到错误的端口上（CR 第 2 轮 #9）。
+	ServicePort int32
 }
 
 // now 返回当前时刻，测试可以替换 Manager.Now。

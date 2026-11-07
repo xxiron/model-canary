@@ -158,6 +158,12 @@ const (
 	DefaultPendingTimeoutSeconds      int32 = 60
 	DefaultNotReadyTimeoutSeconds     int32 = 300
 	DefaultLoadTimeoutSeconds         int32 = 1200
+	// DefaultProbeInitialDelaySeconds 是「容器启动后多久开始探测」的默认值。
+	//
+	// 取 30 秒，语义对标 k8s 的 initialDelaySeconds。它只决定什么时候开始看，
+	// 所以宁小勿大：探早了只是浪费几次请求，探晚了一天都在瞎等。
+	// 和 loadTimeoutSeconds（1200）方向相反，两个参数分工见 modelrollout_types.go。
+	DefaultProbeInitialDelaySeconds int32 = 30
 	DefaultMaxRebuildAttempts         int32 = 5
 	DefaultReadinessTTFTMillis        int32 = 2000
 	DefaultTrafficShiftDelaySeconds   int32 = 10

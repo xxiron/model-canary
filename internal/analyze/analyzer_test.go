@@ -492,6 +492,89 @@ func TestConcurrentSampleIsRaceFree(t *testing.T) {
 	wg.Wait()
 }
 
+// TestMetricsUsesServicePort：拉 /metrics 的端口必须是 CR 的 spec.servicePort。
+// Reconciler 在调用 Sample 前把 spec.servicePort 写进 Analyzer1.MetricsPort；
+// 旧实现写死 8000，servicePort=8080 这种合法配置永远采不到数据（CR 第 2 轮 #9）。
+func TestMetricsUsesServicePort(t *testing.T) {
+	fm := newFakeMetrics()
+	fm.set("10.0.0.1", gaugeExposition(waitingGauge, 3))
+	a := newTestAnalyzer(fm, time.Unix(1000, 0))
+	a.MetricsPort = 8080
+
+	sample := a.Sample(
+		context.Background(),
+		[]*corev1.Pod{testPod("p0", "10.0.0.1")},
+		[]v1alpha1.MetricRule{{Name: waitingGauge, Unit: "", Threshold: 10}},
+	)
+	if !sample.Collected {
+		t.Fatalf("应采到数据：%+v", sample)
+	}
+
+	urls := fm.calls()
+	const want = "http://10.0.0.1:8080/metrics"
+	if len(urls) != 1 || urls[0] != want {
+		t.Fatalf("MetricsPort=8080 时必须拉 %s（不能写死 8000），得到 %v", want, urls)
+	}
+}
+
+// TestAnalyzerDoesNotHoldLockDuringScrape：抓取期间不持锁（CR 第 2 轮 #22）。
+//
+// 用一个会在抓取时阻塞的 Transport：第一个 Sample 卡在 HTTP 上，
+// 第二个 Sample 必须仍能发出自己的请求并完成。如果锁覆盖了 scrapeAll，
+// 第二个会卡在 a.mu.Lock()，这里就会超时。
+func TestAnalyzerDoesNotHoldLockDuringScrape(t *testing.T) {
+	const (
+		slowIP = "10.0.0.1"
+		fastIP = "10.0.0.2"
+	)
+	gate := &blockingMetrics{
+		entered: make(chan string, 8),
+		release: make(chan struct{}),
+	}
+	a := &Analyzer1{
+		Timeout: 5 * time.Second,
+		Clock:   clock.NewFake(time.Unix(1000, 0)),
+		Client:  &http.Client{Transport: gate},
+	}
+	rules := []v1alpha1.MetricRule{{Name: waitingGauge, Unit: "", Threshold: 10}}
+
+	slowDone := make(chan struct{})
+	go func() {
+		defer close(slowDone)
+		_ = a.Sample(context.Background(), []*corev1.Pod{testPod("slow", slowIP)}, rules)
+	}()
+
+	// 先确认第一个 Sample 已经进入 HTTP 抓取：能走到 Transport 说明它不在锁内。
+	select {
+	case host := <-gate.entered:
+		if host != slowIP {
+			t.Fatalf("第一个请求打到了 %s，期望 %s", host, slowIP)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("第一个 Sample 没有发起抓取")
+	}
+
+	fastDone := make(chan struct{})
+	go func() {
+		defer close(fastDone)
+		_ = a.Sample(context.Background(), []*corev1.Pod{testPod("fast", fastIP)}, rules)
+	}()
+
+	// 第一个 Sample 的 HTTP 还挂在 release 上，第二个必须已经能发请求。
+	select {
+	case host := <-gate.entered:
+		if host != fastIP {
+			t.Fatalf("第二个请求打到了 %s，期望 %s", host, fastIP)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("第二个 Sample 在第一个抓取期间被阻塞：Sample 仍然持锁做 HTTP（CR 第 2 轮 #22）")
+	}
+
+	close(gate.release)
+	<-slowDone
+	<-fastDone
+}
+
 // TestNoRulesPasses：显式置空 analysis.metrics 表示不做指标判定，只按 duration 到期通过。
 func TestNoRulesPasses(t *testing.T) {
 	a := newTestAnalyzer(newFakeMetrics(), time.Unix(1000, 0))
@@ -562,6 +645,38 @@ func (f *fakeMetrics) RoundTrip(req *http.Request) (*http.Response, error) {
 		Status:     "200 OK",
 		Header:     http.Header{"Content-Type": []string{"text/plain; version=0.0.4"}},
 		Body:       io.NopCloser(strings.NewReader(body)),
+	}, nil
+}
+
+// blockingMetrics 是一个按 PodIP 阻塞的 Transport，用来验证 Analyzer1 不在持锁
+// 期间做 HTTP（CR 第 2 轮 #22）。
+//
+// 每次请求都把 host 发到 entered（供测试观察「请求已经真的发出」），
+// 打 slowIP 的请求会一直等到 release 被关闭；其余请求立即返回。
+type blockingMetrics struct {
+	entered chan string
+	release chan struct{}
+
+	mu   sync.Mutex
+	hits []string
+}
+
+func (b *blockingMetrics) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	b.mu.Lock()
+	b.hits = append(b.hits, host)
+	b.mu.Unlock()
+
+	b.entered <- host
+	if host == "10.0.0.1" {
+		<-b.release
+	}
+
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Status:     "200 OK",
+		Header:     http.Header{"Content-Type": []string{"text/plain; version=0.0.4"}},
+		Body:       io.NopCloser(strings.NewReader(gaugeExposition(waitingGauge, 1))),
 	}, nil
 }
 

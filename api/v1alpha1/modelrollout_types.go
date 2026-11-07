@@ -102,11 +102,33 @@ type ModelRolloutSpec struct {
 	// +optional
 	NotReadyTimeoutSeconds int32 `json:"notReadyTimeoutSeconds,omitempty"`
 
-	// LoadTimeoutSeconds 是单次容器启动到可服务的上限，超过才允许按未就绪重建。
+	// LoadTimeoutSeconds 是「最多允许容器多久不提供服务」的上限。
+	//
+	// 它只服务两个运行时目标（详细设计 2.2、3.3、5.1）：
+	//   - 僵死重建的豁免：超过这个时长才允许按未就绪重建，避免反复杀掉正在读权重的 Pod；
+	//   - 超时判定的「有进展」：在这之内算正常加载，不判阶段超时。
+	//
+	// 它**不**决定什么时候开始探测——那是 probeInitialDelaySeconds 的事。
+	// 两个参数方向相反：这个宁大勿小（错杀一次要重读几十分钟权重），
+	// 那个宁小勿大（只是决定什么时候开始看）。
 	// +kubebuilder:default=1200
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	LoadTimeoutSeconds int32 `json:"loadTimeoutSeconds,omitempty"`
+
+	// ProbeInitialDelaySeconds 是容器启动后等多久才开始发就绪探测。
+	//
+	// 它只回答一个问题：什么时候开始看。
+	// 之前这个职责被 loadTimeoutSeconds 兼着（默认 1200 秒），结果是 vLLM 60 秒就绪
+	// 也要等满 20 分钟才会被发现，每次发布至少 20 分钟。
+	//
+	// 语义对标 k8s 的 initialDelaySeconds：宁小勿大。
+	// 探早了只是浪费几次请求（Pod 本来就没就绪，判未就绪是对的），
+	// 探晚了一整天都在瞎等。0 表示容器一起来就探。
+	// +kubebuilder:default=30
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	ProbeInitialDelaySeconds int32 `json:"probeInitialDelaySeconds,omitempty"`
 
 	// MaxRebuildAttempts 是同一位置连续重建次数上限。
 	// +kubebuilder:default=5

@@ -19,8 +19,11 @@ package controller
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 
 	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/sjx/model-rollout/internal/pod"
 )
 
 // 本文件是详细设计 12.3 的 spec 指纹。
@@ -32,17 +35,56 @@ import (
 //
 // 指纹的字段范围必须和 lastFailedFingerprint 完全一致，否则两边永远比不出结果。
 
-// SpecFingerprint 返回 spec 的指纹，sha256 全 64 位十六进制。
-// 算法：把 revision 和 template 序列化成规范化 JSON（map 按 key 排序）再取 sha256，
-// 保证字段顺序不影响结果。
+// specFingerprintInput 是指纹的唯一原像。
 //
-// TODO(coding): 实现规范化序列化。template 里的 map 要先按 key 排序（详细设计 12.3）。
-func SpecFingerprint(_ v1alpha1.ModelRolloutSpec) (string, error) {
-	return "", ErrNotImplemented
+// 单独定义这个结构体（而不是直接 hash 整个 spec）是为了让「指纹覆盖哪些字段」这件事
+// 在类型层面就写死：想往指纹里加字段，必须先改这里，review 时一眼能看见。
+// 详细设计 12.3 明确它只含这两个字段。
+type specFingerprintInput struct {
+	Revision string          `json:"revision"`
+	Template json.RawMessage `json:"template"`
 }
 
-// EngineFingerprint 是 Pod 上能独立重算的那一套（revision-full 注解 + template-hash 注解）。
-// 注意它和 SpecFingerprint 的原像不同、截断长度也不同，不要把 release 说成 SpecFingerprint 的截断。
+// SpecFingerprint 返回 spec 的指纹，sha256 全 64 位十六进制（详细设计 12.3）。
+//
+// 算法：把 revision 和 template 规范序列化成 JSON，再取 sha256。
+// template 的规范化复用 internal/pod.TemplateHash 那套逻辑（丢 nil、排序 key），
+// 保证字段顺序和 map 遍历顺序都不影响结果——否则同一个 spec 每轮都会算出新指纹，
+// 发布会被无休止地重新触发。
+func SpecFingerprint(spec v1alpha1.ModelRolloutSpec) (string, error) {
+	tmpl, err := spec.PodTemplate()
+	if err != nil {
+		return "", fmt.Errorf("SpecFingerprint: parse template: %w", err)
+	}
+	if tmpl == nil {
+		return "", fmt.Errorf("SpecFingerprint: spec.template is empty")
+	}
+
+	// 用 pod.TemplateHash 的输出作为 template 的规范化表示：
+	// 它已经做过 nil 归一和 key 排序，再序列化一次是稳定的。
+	tmplHash, err := pod.TemplateHash(tmpl)
+	if err != nil {
+		return "", fmt.Errorf("SpecFingerprint: hash template: %w", err)
+	}
+
+	input := specFingerprintInput{
+		Revision: spec.Revision,
+		Template: json.RawMessage(`"` + tmplHash + `"`),
+	}
+
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return "", fmt.Errorf("SpecFingerprint: marshal input: %w", err)
+	}
+
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// EngineFingerprint 是 Pod 上能独立重算的那一套：sha256(revision-full 注解 + template-hash 注解)。
+//
+// 注意它和 SpecFingerprint 的原像不同、截断长度也不同（这是全 64 位）。
+// 详细设计 12.3 明确要求不要把 release 说成这套哈希的截断，原像不一样。
 func EngineFingerprint(digest string, templateHash string) string {
 	sum := sha256.Sum256([]byte(digest + templateHash))
 	return hex.EncodeToString(sum[:])

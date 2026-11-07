@@ -51,14 +51,7 @@ func Release(digest string, templateHash string) string {
 	return hex.EncodeToString(sum[:])[:shortHashLen]
 }
 
-// TemplateHash 对 template 取规范化 JSON 的 sha256 全值，写进 model-rollout/template-hash 注解。
-// 规范化要求：map 按 key 排序，保证字段顺序不影响结果（详细设计 12.3）。
-//
-// TODO(coding): 先转成规范化 JSON 再 sha256，不要直接对 json.Marshal 的结果取哈希：
-// PodTemplateSpec 里嵌的 map 和 omitempty 会让同一份逻辑模板产出不同字节。
-func TemplateHash(_ *corev1.PodTemplateSpec) (string, error) {
-	return "", ErrNotImplemented
-}
+// TemplateHash 的实现在 template.go（规范化序列化那套逻辑单独一个文件）。
 
 // SlotOf 从 Pod 的 release 标签和名字后缀还原逻辑位置（详细设计 2.3、2.4）。
 // 序号从名字的最后一个 "-" 取，不从标签取：序号不是标签。

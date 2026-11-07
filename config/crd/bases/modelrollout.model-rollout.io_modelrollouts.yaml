@@ -1,0 +1,525 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: modelrollouts.modelrollout.model-rollout.io
+spec:
+  group: modelrollout.model-rollout.io
+  names:
+    kind: ModelRollout
+    listKind: ModelRolloutList
+    plural: modelrollouts
+    shortNames:
+    - mr
+    singular: modelrollout
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.stableRevision
+      name: Stable
+      type: string
+    - jsonPath: .status.activeRevision
+      name: Active
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ModelRollout 是 ModelRollout 的 Schema。
+
+          注意：status 子资源必须开（+kubebuilder:subresource:status），控制器只写 status。
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec 是用户声明的期望状态。
+            properties:
+              analysis:
+                description: Analysis 是观察期的判据（详细设计 2.2、5.3）。
+                properties:
+                  duration:
+                    default: 300
+                    description: Duration 是观察期长度，秒，下限 90（详细设计 8.3）。
+                    format: int32
+                    minimum: 90
+                    type: integer
+                  failureThreshold:
+                    default: 3
+                    description: FailureThreshold 是连续几个点不达标就回滚。
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  metrics:
+                    default:
+                    - name: vllm:time_to_first_token_seconds
+                      quantilePercent: 95
+                      threshold: 2000
+                      unit: ms
+                    description: |-
+                      Metrics 是判据列表，每条描述一条序列（v1 只采 Pod 的 /metrics）。
+                      显式置空表示不做指标判定，只按 duration 到期通过。
+                    items:
+                      description: |-
+                        MetricRule 是一条指标判据（详细设计 2.2、5.3）。
+                        一个规则只能描述一条序列，装不下分子和分母两路指标，配不成比率的不要当判据用。
+                      properties:
+                        name:
+                          description: Name 是指标名，默认 vllm:time_to_first_token_seconds。
+                          type: string
+                        quantilePercent:
+                          default: 95
+                          description: QuantilePercent 为 0 表示直接读 gauge，1 到 100 表示按
+                            histogram bucket 算对应分位。
+                          format: int32
+                          maximum: 100
+                          minimum: 0
+                          type: integer
+                        threshold:
+                          description: Threshold 是阈值，单位同 Unit。CRD 里不出现 float。
+                          format: int64
+                          type: integer
+                        unit:
+                          default: ms
+                          description: Unit 是指标的比较单位，vLLM histogram 的上界是秒，比较前统一换算成毫秒（详细设计
+                            2.2）。
+                          enum:
+                          - ms
+                          - s
+                          type: string
+                      required:
+                      - name
+                      - threshold
+                      type: object
+                    type: array
+                type: object
+              autoRollback:
+                default: true
+                description: AutoRollback 决定观察期分析失败是否自动回滚。
+                type: boolean
+              capacityPolicy:
+                default: fail
+                description: CapacityPolicy 是容量不足时的处理方式。
+                enum:
+                - fail
+                - scale-in-first
+                type: string
+              conflictPolicy:
+                default: abort
+                description: ConflictPolicy 是发布中 spec 再变化时的处理方式。
+                enum:
+                - abort
+                - reject
+                type: string
+              deployDeadlineSeconds:
+                default: 1800
+                description: |-
+                  DeployDeadlineSeconds 是首次部署从 Preflight 到预热完成的时限，
+                  必须不小于 loadTimeoutSeconds + 300（详细设计 2.2、8.3）。
+                format: int32
+                minimum: 1
+                type: integer
+              failedTTLSeconds:
+                default: 3600
+                description: FailedTTLSeconds 是失败现场保留多久，0 表示不自动清理（详细设计 4.7）。
+                format: int32
+                minimum: 0
+                type: integer
+              loadTimeoutSeconds:
+                default: 1200
+                description: LoadTimeoutSeconds 是单次容器启动到可服务的上限，超过才允许按未就绪重建。
+                format: int32
+                minimum: 1
+                type: integer
+              maxRebuildAttempts:
+                default: 5
+                description: MaxRebuildAttempts 是同一位置连续重建次数上限。
+                format: int32
+                minimum: 1
+                type: integer
+              modelMemoryBytes:
+                description: ModelMemoryBytes 是单个副本在一张卡上的显存占用，必填，且更新时不可改（详细设计 8.3）。
+                format: int64
+                type: integer
+              notReadyTimeoutSeconds:
+                default: 300
+                description: NotReadyTimeoutSeconds 是 Pod NotReady 多久后重建（加载期按 loadTimeoutSeconds
+                  排除）。
+                format: int32
+                minimum: 1
+                type: integer
+              pendingTimeoutSeconds:
+                default: 60
+                description: PendingTimeoutSeconds 是 Pod Pending 多久后重算容量。
+                format: int32
+                minimum: 1
+                type: integer
+              progressDeadlineSeconds:
+                default: 600
+                description: ProgressDeadlineSeconds 是单阶段无进展的超时（详细设计 2.2、3.3）。
+                format: int32
+                minimum: 1
+                type: integer
+              readinessPath:
+                default: /v1/chat/completions
+                description: ReadinessPath 只允许 /v1/chat/completions 和 /v1/completions。
+                enum:
+                - /v1/chat/completions
+                - /v1/completions
+                type: string
+              readinessTTFTMillis:
+                default: 2000
+                description: ReadinessTTFTMillis 是探测二的首 token 延迟阈值，单位毫秒。
+                format: int32
+                minimum: 1
+                type: integer
+              replicas:
+                description: Replicas 是服务级期望副本数，必填，无默认。
+                format: int32
+                type: integer
+              revision:
+                description: Revision 是权重 digest，必填，不接受 tag（详细设计 2.2）。
+                type: string
+              rollbackReplicas:
+                default: 1
+                description: RollbackReplicas 是观察期保留的旧副本数，必须不大于 replicas（详细设计 8.3）。
+                format: int32
+                minimum: 0
+                type: integer
+              rolloutTimeoutSeconds:
+                default: 3600
+                description: RolloutTimeoutSeconds 是整个发布的总超时。
+                format: int32
+                minimum: 1
+                type: integer
+              servicePort:
+                default: 8000
+                description: ServicePort 是 Service 的端口，必填声明在 template 的容器端口里（详细设计
+                  8.3）。
+                format: int32
+                minimum: 1
+                type: integer
+              template:
+                description: |-
+                  Template 是 Pod 模板，必填。控制器会接管 name/revision/release 三个标签，
+                  用户的其它 labels/annotations 保留（详细设计 2.3、8.3）。
+
+                  用 RawExtension 而不是 corev1.PodTemplateSpec：后者会让 controller-gen 把整个内置
+                  PodSpec schema 展开进 CRD（1.88MB）。这里只做透传，清洗由 mutating webhook 负责，
+                  CRD 不需要逐字段校验。取值用 PodTemplateSpecOf 反序列化。
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              trafficShiftDelaySeconds:
+                default: 10
+                description: TrafficShiftDelaySeconds 是切流后等传播的时间。
+                format: int32
+                minimum: 0
+                type: integer
+              warmupCount:
+                default: 20
+                description: WarmupCount 是每个 Pod 预热发几条。设为 0 时同时要求 warmupPrompts 置空（详细设计
+                  8.3）。
+                format: int32
+                minimum: 0
+                type: integer
+              warmupPrompts:
+                description: WarmupPrompts 是预热用的固定请求体，留空时用内置的三条通用 prompt。
+                items:
+                  type: string
+                type: array
+            required:
+            - modelMemoryBytes
+            - replicas
+            - revision
+            - template
+            type: object
+          status:
+            description: status 是控制器上报的观测状态，唯一写入口是 StatusStore。
+            properties:
+              activeRelease:
+                description: ActiveRelease 是本次发布的部署单元短哈希，与 ActiveRevision 同轮写。
+                type: string
+              activeRevision:
+                description: ActiveRevision 是本次发布的权重 digest，进 Preflight 写，回 Idle 前清。
+                type: string
+              activeTemplate:
+                description: ActiveTemplate 是本次发布的模板，失败时留给自愈拉起用（详细设计 4.7、12.7）。
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              analysisState:
+                description: AnalysisState 是观察期状态，进 Preflight 时重置成空。
+                properties:
+                  lastMetric:
+                    description: LastMetric 是上一轮超标或采集失败的指标名。
+                    type: string
+                  lastObserved:
+                    description: LastObserved 是上一轮该指标的实测值。
+                    format: int64
+                    type: integer
+                  lastVerdict:
+                    description: LastVerdict 是上一个点的判定。
+                    type: string
+                  overLimitStreak:
+                    description: OverLimitStreak 连续不达标点数，满 analysis.failureThreshold
+                      判失败。
+                    format: int32
+                    type: integer
+                  validSamples:
+                    description: ValidSamples 有效采样点数，不足 3 个无法下结论。
+                    format: int32
+                    type: integer
+                type: object
+              conditions:
+                description: Conditions 只有 CapacityAvailable、ServiceReady、Degraded
+                  三条（详细设计 12.4）。
+                items:
+                  description: Condition 是 status 里的一条条件（详细设计 12.4）。只有三条：见 Condition*
+                    常量。
+                  properties:
+                    lastTransitionTime:
+                      format: date-time
+                      type: string
+                    message:
+                      type: string
+                    observedGeneration:
+                      format: int64
+                      type: integer
+                    reason:
+                      type: string
+                    status:
+                      type: string
+                    type:
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              failedSince:
+                description: FailedSince 是进入 Failed 的时刻，TTL 从它起算。
+                format: date-time
+                type: string
+              interruptStartedAt:
+                description: InterruptStartedAt 是中断窗口的起点（可用副本归零那一刻）。
+                format: date-time
+                type: string
+              interruptWindowSeconds:
+                description: InterruptWindowSeconds 是累计中断时长，跨发布保留（详细设计 4.4、4.5、12.7）。
+                format: int64
+                type: integer
+              lastFailedFingerprint:
+                description: LastFailedFingerprint 是回滚后记下的失败版本指纹，用来拦重复发布（详细设计 4.1）。
+                type: string
+              lastFailedRevision:
+                description: LastFailedRevision 是失败版本的完整 digest，D74 自愈拉起时用。
+                type: string
+              lastProgressAt:
+                description: LastProgressAt 是最后一次有进展的时刻。
+                format: date-time
+                type: string
+              lastReconcileAt:
+                description: LastReconcileAt 是上一次被处理的时刻，用来识别排队造成的假超时。
+                format: date-time
+                type: string
+              nodeSnapshot:
+                additionalProperties:
+                  type: string
+                description: NodeSnapshot 是进 Failed 那一轮记下的「节点名 → 显存标签」映射与节点数。
+                type: object
+              observedGeneration:
+                description: ObservedGeneration 只给 kubectl 看，不参与判定（详细设计 4.1）。
+                format: int64
+                type: integer
+              observedReplicas:
+                description: ObservedReplicas 是发布期副本数快照，进 Preflight 那一轮写。
+                format: int32
+                type: integer
+              observedRetry:
+                description: ObservedRetry 是 CR 上 retry 注解的值快照，参与变化判定（详细设计 4.1）。
+                type: string
+              observedSpecHash:
+                description: ObservedSpecHash 是 spec 指纹（只覆盖 revision 和 template），用于判「要不要发布」（详细设计
+                  12.3）。
+                type: string
+              phase:
+                default: Idle
+                description: Phase 是当前阶段，即使 Idle 也要写（详细设计 12.7）。
+                type: string
+              phaseReason:
+                description: PhaseReason 随 phase 变化写，进阶段写阶段名，阶段内异常改写成 Event reason（详细设计
+                  12.8）。
+                type: string
+              phaseStartedAt:
+                description: PhaseStartedAt 是进入当前阶段的时刻；为空时取 LastReconcileAt（详细设计 3.3）。
+                format: date-time
+                type: string
+              probeState:
+                additionalProperties:
+                  description: |-
+                    ProbeState 是 status.probeState 的值，键是 Slot（详细设计 12.2）。
+                    Pod UID 变化时全部字段一起重置。
+                  properties:
+                    degraded:
+                      description: Degraded 表示这个位置当前走容器就绪判定。
+                      type: boolean
+                    everSucceeded:
+                      description: EverSucceeded 表示这个位置曾经探测成功过，降级只对它生效。
+                      type: boolean
+                    modelID:
+                      description: ModelID 是 GET /v1/models 拿到的第一个 id，探测请求体要用。
+                      type: string
+                    podUID:
+                      description: PodUID 记这个位置当前对应的 Pod，用来发现位置换 Pod。
+                      type: string
+                    probeDegradeStreak:
+                      description: ProbeDegradeStreak 连续传输层失败次数，满 10 且 everSucceeded
+                        才降级。
+                      format: int32
+                      type: integer
+                    probeFailStreak:
+                      description: ProbeFailStreak 连续探测失败次数，满 3 判未就绪。
+                      format: int32
+                      type: integer
+                    probeRecoverStreak:
+                      description: ProbeRecoverStreak 降级期间连续成功次数，满 3 才清 degraded。
+                      format: int32
+                      type: integer
+                    restartSnapshot:
+                      description: RestartSnapshot 用于算重启速率。
+                      properties:
+                        count:
+                          format: int32
+                          type: integer
+                        seenAt:
+                          format: date-time
+                          type: string
+                      required:
+                      - count
+                      type: object
+                  type: object
+                description: ProbeState 的键是 Slot 字符串（详细设计 12.2、5.2）。
+                type: object
+              rebuildAttempts:
+                additionalProperties:
+                  format: int32
+                  type: integer
+                description: RebuildAttempts 的键是 Slot 字符串，值是重建次数（详细设计 12.2）。
+                type: object
+              reconcileSkips:
+                description: ReconcileSkips 是排队豁免次数，满 3 不再豁免（详细设计 3.3）。
+                format: int32
+                type: integer
+              retryCount:
+                description: RetryCount 是连续可重试错误次数，满 5 写 Degraded=RetryExhausted（详细设计
+                  8.1、12.7）。
+                format: int32
+                type: integer
+              revisionHistory:
+                description: RevisionHistory 记录历史发布，超过 5 条丢最早（详细设计 12.7）。
+                items:
+                  description: RevisionRecord 是 status.revisionHistory 的一条（详细设计 2.1、4.7）。
+                  properties:
+                    finishedAt:
+                      format: date-time
+                      type: string
+                    phase:
+                      description: Phase 是 ModelRollout 的阶段，共 12 个，取值集合见详细设计 3.1、3.2。
+                      type: string
+                    reason:
+                      type: string
+                    result:
+                      description: Result 取 Succeeded / Failed / Aborted。
+                      type: string
+                    revision:
+                      type: string
+                    startedAt:
+                      format: date-time
+                      type: string
+                  required:
+                  - revision
+                  type: object
+                type: array
+              rolloutID:
+                description: RolloutID 是一次发布的短随机串，进 Preflight 生成，进下一个发布类阶段重生成（详细设计
+                  12.5）。
+                type: string
+              rolloutStartedAt:
+                description: RolloutStartedAt 是整次发布的起点；为空且 stableRevision 为空时按首次处理。
+                format: date-time
+                type: string
+              selectorSwitchedAt:
+                description: SelectorSwitchedAt 是切流那一轮写下的时刻，传播延迟从它起算。
+                format: date-time
+                type: string
+              serviceSelector:
+                additionalProperties:
+                  type: string
+                description: ServiceSelector 是控制器当前写进 Service 的 selector，自愈后要同步写（详细设计
+                  4.1、12.7）。
+                type: object
+              stableRelease:
+                description: StableRelease 是当前稳定版本的部署单元短哈希。判断「是不是同一个部署单元」一律比它（详细设计
+                  2.3）。
+                type: string
+              stableRevision:
+                description: StableRevision 是当前稳定版本的权重 digest。
+                type: string
+              stableTemplate:
+                description: StableTemplate 是 stableRelease 对应的模板，扩容和回滚重建都用它，不用 spec.template。
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              stableTemplateHash:
+                description: StableTemplateHash 只对 stableTemplate 单独算，回滚重建前要比一次（详细设计
+                  12.3）。
+                type: string
+              warmupSent:
+                additionalProperties:
+                  description: WarmupState 是 status.warmupSent 的值，键是 Slot（详细设计 12.2）。
+                  properties:
+                    failStreak:
+                      description: FailStreak 是这个位置连续失败的预热请求数，满 3 判这个位置预热失败。
+                      format: int32
+                      type: integer
+                    podUID:
+                      description: PodUID 与 status 里记录的不一致时，sent 和 failStreak 一起清零。
+                      type: string
+                    sent:
+                      description: Sent 是已发出的预热条数。
+                      format: int32
+                      type: integer
+                  type: object
+                description: WarmupSent 的键是 Slot 字符串（详细设计 12.2）。
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

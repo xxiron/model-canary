@@ -1,0 +1,18 @@
+# This kustomization.yaml is not intended to be run by itself,
+# since it depends on service name and namespace that are out of this kustomize package.
+# It should be run by config/default
+resources:
+- bases/modelrollout.model-rollout.io_modelrollouts.yaml
+# +kubebuilder:scaffold:crdkustomizeresource
+
+patches:
+# 这里原本要补一个把 template 换成 preserve-unknown-fields 的 patch，现在已经不需要了：
+# api/v1alpha1 里 spec.template 和 status 的两个模板快照都用 runtime.RawExtension，
+# controller-gen 生成出来的就是 preserve-unknown-fields 的对象，CRD 24KB。
+# 生成的如果有这种类型的跨字段校验，才需要在这里补 CEL（当前没有，全部在 validating webhook）。
+# +kubebuilder:scaffold:crdkustomizewebhookpatch
+
+# [WEBHOOK] To enable webhook, uncomment the following section
+# the following config is for teaching kustomize how to do kustomization for CRDs.
+#configurations:
+#- kustomizeconfig.yaml

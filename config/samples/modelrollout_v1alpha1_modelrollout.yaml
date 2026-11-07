@@ -1,0 +1,55 @@
+apiVersion: modelrollout.model-rollout.io/v1alpha1
+kind: ModelRollout
+metadata:
+  name: qwen2-7b
+  namespace: default
+  labels:
+    app.kubernetes.io/name: model-rollout
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  # 服务级期望副本数，必填。
+  replicas: 2
+
+  # 权重 digest，必填，不接受 tag（详细设计 2.2）。
+  revision: "sha256:3f9a1c0d8b2e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+
+  # 单个副本在一张卡上的显存占用，单位字节。更新时不可改（D37）。
+  modelMemoryBytes: 21474836480
+
+  # fail 或 scale-in-first。
+  capacityPolicy: fail
+  # abort 或 reject。
+  conflictPolicy: abort
+
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm
+    spec:
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.11.0
+          args:
+            - "--model=/models/qwen2-7b"
+            - "--port=8000"
+            - "--served-model-name=qwen2-7b"
+            - "--gpu-memory-utilization=0.9"
+          ports:
+            # 必须有一个容器的 containerPort 等于 spec.servicePort，否则 validating webhook 会拒。
+            - name: http
+              containerPort: 8000
+          resources:
+            limits:
+              # 所有容器的 nvidia.com/gpu 之和必须等于 1（详细设计 8.3、D36 的单卡单副本前提）。
+              nvidia.com/gpu: 1
+            requests:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            # 控制器不访问 PVC，只把这份模板原样透传给 Pod（详细设计 1.3）。
+            claimName: qwen2-7b-weights

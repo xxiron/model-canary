@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -37,7 +38,9 @@ import (
 	"github.com/sjx/model-rollout/internal/analyze"
 	"github.com/sjx/model-rollout/internal/capacity"
 	"github.com/sjx/model-rollout/internal/clock"
+	"github.com/sjx/model-rollout/internal/pod"
 	"github.com/sjx/model-rollout/internal/probe"
+	"github.com/sjx/model-rollout/internal/traffic"
 )
 
 // 这个套件跑 envtest：一个真实的 apiserver + etcd，没有 kubelet、没有 CNI。
@@ -107,13 +110,20 @@ func NewTestScheme() *runtime.Scheme {
 
 // NewTestReconciler 组装一个用 stub 探测、stub 采样、假时钟的 Reconciler。
 // 写阶段用例时直接用它，不要用生产实现。
+//
+// 注意：Events / Pods / Traffic 也必须注入。阶段实现里每一次 phase 迁移都走
+// Reconciler.transition，它要发 Event；PodManager 与 TrafficManager 的 Namespace 是
+// 每个 CR 单独设的，但 Client 必须非 nil，否则一进 Preflight 就 panic。
 func NewTestReconciler(scheme *runtime.Scheme, c client.Client, clk clock.Clock) *Reconciler {
 	return &Reconciler{
 		Client:   c,
 		Scheme:   scheme,
 		Clock:    clk,
 		Status:   &StatusStore{Client: c},
+		Events:   NewEventRecorder(record.NewFakeRecorder(64), clk.Now),
 		Capacity: capacity.CapacityPlanner{},
+		Pods:     &pod.Manager{Client: c, Now: clk.Now},
+		Traffic:  &traffic.Manager{Client: c, Now: clk.Now},
 		Prober:   stubProber{ready: true},
 		Analyzer: stubAnalyzer{pass: true},
 	}
@@ -161,5 +171,3 @@ func (s stubAnalyzer) Judge(_ analyze.Sample, _ []modelrolloutv1alpha1.MetricRul
 func NovFixedClock() time.Time {
 	return time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 }
-
-

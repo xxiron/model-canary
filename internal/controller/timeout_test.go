@@ -221,8 +221,10 @@ func TestCheckTimeoutUsesInjectedClock(t *testing.T) {
 		t.Fatal("must time out based on the injected clock")
 	}
 
-	// 把假时钟拨回起点之前，同样的对象不该再判超时。
-	fake.Set(mustTime(t, "2026-11-07T11:59:00Z"))
+	// 把假时钟拨到「阶段才停了 100 秒」的位置，同样的对象不该再判超时。
+	// 注意不能只拨回 60 秒：三个时间戳都是 baseTime-700s，拨到 baseTime-60s 时
+	// 间隔仍有 640s > progressDeadline(600s)，结论不会翻转。
+	fake.Set(mustTime(t, "2026-11-07T11:50:00Z")) // baseTime-600s → 间隔 100s
 	got, err = r.CheckTimeout(cr, fake.Now(), Progress{})
 	if err != nil {
 		t.Fatal(err)

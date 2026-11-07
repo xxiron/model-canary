@@ -156,6 +156,8 @@ func TestRouteRollbackPhasesKeepRollingBack(t *testing.T) {
 func TestRouteInFlightSpecChangeAfterSwitchRollsBack(t *testing.T) {
 	cr := routedCR()
 	cr.Status.Phase = v1alpha1.PhaseAnalysis
+	// 已切流：active 是新版本，selector 指向它，与 stable 不同。
+	cr.Status.ActiveRelease = "canaryrelease"
 	cr.Status.ServiceSelector = map[string]string{
 		v1alpha1.LabelRelease: cr.Status.ActiveRelease,
 	}

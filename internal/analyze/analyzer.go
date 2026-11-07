@@ -34,8 +34,6 @@ import (
 	"github.com/sjx/model-rollout/internal/clock"
 )
 
-// ErrNotImplemented 是骨架阶段的占位错误。
-var ErrNotImplemented = errors.New("not implemented")
 
 // metricsPort 是 vLLM 容器的 /metrics 端口（详细设计 2.2 的 servicePort 默认值）。
 // 采样直连 PodIP，不走 Service。

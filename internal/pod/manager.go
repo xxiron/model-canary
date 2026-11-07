@@ -34,8 +34,6 @@ import (
 	"github.com/sjx/model-rollout/internal/capacity"
 )
 
-// ErrNotImplemented 是骨架阶段的占位错误。
-var ErrNotImplemented = errors.New("not implemented")
 
 // 本包的几个前置条件错误。都是配置/入参问题，重试不会变好，调用方按 ApiError 或 Failed 处理。
 var (

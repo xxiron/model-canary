@@ -43,24 +43,33 @@ import (
 func (r *Reconciler) Route(ctx context.Context, cr *v1alpha1.ModelRollout) (Path, error) {
 	st := cr.Status
 
+	// phase 为空要当成 Idle。全新对象在 status 还没写之前 phase 就是零值，
+	// 而 CRD schema 的 default 只在 apiserver 落盘时生效——fake client 和
+	// 某些 PATCH 场景下读到的就是 ""。不兜的话它会走进「进行中的阶段」分支，
+	// 进而落到 advance 的 switch 里没有 case 的默认分支，每轮 requeue 空转。
+	phase := st.Phase
+	if phase == "" {
+		phase = v1alpha1.PhaseIdle
+	}
+
 	// ---- 终态与回滚中的阶段优先（4.1 的 F0 分支）----
 	switch {
-	case st.Phase == v1alpha1.PhaseFailed:
+	case phase == v1alpha1.PhaseFailed:
 		return r.routeFailed(ctx, cr)
-	case st.Phase.IsRollback():
+	case phase.IsRollback():
 		// 回滚两阶段一律推进回滚；spec 变更只发 SpecConflict Event，不改 phase。
 		if r.specChangedSinceObserved(cr) {
 			r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
 				"回滚进行中，忽略本次 spec 变更")
 		}
 		return PathManualRollback, nil
-	case st.Phase == v1alpha1.PhasePromoted, st.Phase == v1alpha1.PhaseRolledBack:
+	case phase == v1alpha1.PhasePromoted, phase == v1alpha1.PhaseRolledBack:
 		// 终态收尾：写 history、清 activeRevision、转 Idle（在本轮 Step 里做）。
 		return PathSteady, nil
 	}
 
 	// ---- 进行中的阶段：先判 spec 要不要中断（4.1 的 G 分支）----
-	if st.Phase != v1alpha1.PhaseIdle {
+	if phase != v1alpha1.PhaseIdle {
 		if r.specChangedSinceObserved(cr) {
 			return r.routeInFlightSpecChange(ctx, cr)
 		}

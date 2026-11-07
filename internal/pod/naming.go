@@ -45,7 +45,6 @@ func RevisionShortHash(digest string) string {
 // Release 由 revision 完整 digest 和 templateHash 算出部署单元短哈希（详细设计 2.3、12.3）。
 // 公式只依赖 Pod 上已有的两个注解，自愈重算时不会再算出第二个值。
 //
-// TODO(coding): sha256(digest + templateHash)，取前 12 位小写十六进制。
 func Release(digest string, templateHash string) string {
 	sum := sha256.Sum256([]byte(digest + templateHash))
 	return hex.EncodeToString(sum[:])[:shortHashLen]

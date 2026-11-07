@@ -35,8 +35,6 @@ import (
 	"github.com/sjx/model-rollout/api/v1alpha1"
 )
 
-// ErrNotImplemented 是骨架阶段的占位错误。
-var ErrNotImplemented = errors.New("not implemented")
 
 // ErrServiceConflict 表示同名 Service 已存在且 ownerReference 不是本 CR，不能接管（详细设计 4.2）。
 var ErrServiceConflict = errors.New("service already exists and is not owned by this ModelRollout")

@@ -60,9 +60,11 @@ func SpecFingerprint(spec v1alpha1.ModelRolloutSpec) (string, error) {
 		return "", fmt.Errorf("SpecFingerprint: spec.template is empty")
 	}
 
-	// 用 pod.TemplateHash 的输出作为 template 的规范化表示：
-	// 它已经做过 nil 归一和 key 排序，再序列化一次是稳定的。
-	tmplHash, err := pod.TemplateHash(tmpl)
+	// 必须用 TemplateContentHash 而不是 TemplateHash：webhook 会把 release 标签写进
+	// template.metadata.labels，而 release 又是由 template hash 算出来的。算全部标签会形成
+	// 循环依赖，让 mutating 每跑一遍都产出新的 release、spec 指纹一直漂。
+	// webhook 的清洗、Pod 的 template-hash 注解、这里的指纹必须同口径。
+	tmplHash, err := pod.TemplateContentHash(tmpl)
 	if err != nil {
 		return "", fmt.Errorf("SpecFingerprint: hash template: %w", err)
 	}

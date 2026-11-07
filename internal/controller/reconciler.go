@@ -20,9 +20,12 @@ import (
 	"context"
 	"errors"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
@@ -35,12 +38,9 @@ import (
 	"github.com/sjx/model-rollout/internal/traffic"
 )
 
-// ErrNotImplemented 是骨架阶段的占位错误。写代码时逐个替换掉。
-var ErrNotImplemented = errors.New("not implemented")
-
 // Reconciler 是 ModelRollout 的协调器（详细设计 6.1 的类图）。
 //
-// 依赖全部通过接口注入，尤其是下面这几个：
+// 依赖全部通过接口注入，尤其是下面这三个：
 //   - Clock：时间注入，envtest 里换成可快进的假时钟；
 //   - Prober：就绪探测，envtest 里换成 stub（Pod 拿不到 IP，真探测会把所有 Pod 判成未就绪）；
 //   - Analyzer：观察期采样，envtest 里换成 stub。
@@ -76,27 +76,228 @@ type Reconciler struct {
 
 // Reconcile 是主循环入口（详细设计 4.1）。
 //
-// 步骤固定：入口兜底空值 -> Route -> Step -> 超时判定 -> 末尾统一刷新基准。
-// 基准（observedSpecHash、observedReplicas、observedRetry）每轮末尾统一刷新，
-// 但有几个例外：进行中的阶段不刷 observedReplicas；回滚两阶段一个都不刷；
-// Failed 转 Idle 那一轮不刷；abort 三个都不刷；reject 只刷 hash 和 retry。
-// 例外清单见详细设计 12.7，不要在这里简写成「统一刷新」。
+// 步骤固定：
+//  1. 读对象；删除中则中止发布、摘 finalizer；
+//  2. 没有 finalizer 则加上并写初始 status；
+//  3. 8.1 的错误恢复前置检查（Degraded 为 RetryExhausted 时只做只读巡检）；
+//  4. 路由（Route）决定这一轮走哪条路；
+//  5. 推进（Step）；
+//  6. 末尾统一刷新基准，写 lastReconcileAt。
 //
-// TODO(coding): 实现入口逻辑、finalizer 增删、以及 8.1 的错误分类与 retryCount 记账。
+// 出错也返回带 RequeueAfter 的 result，不返回 error（详细设计 8.1）：
+// 返回 error 的话 controller-runtime 会无限退避，对象的定时巡检也停了。
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("rollout", req.NamespacedName.String())
-	_ = log
 
-	// 骨架阶段先把 CR 读出来，保证 watch/缓存链路是通的，其余逻辑留占位。
-	cr := &modelrolloutv1alpha1.ModelRollout{}
-	if err := r.Get(ctx, req.NamespacedName, cr); err != nil {
+	cr, err := r.Status.Get(ctx, req.NamespacedName)
+	if err != nil {
+		// 对象被删了：正常结束。
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+
+	// 日志固定带 rollout / phase / revision / pod 四个 kv（详细设计 12.5）。
+	log = log.WithValues("phase", cr.Status.Phase, "revision", shortDigest(cr.Status.ActiveRevision))
+
+	// ---- 删除流程：中止发布、摘 finalizer ----
+	if cr.DeletionTimestamp != nil {
+		if err := r.finalize(ctx, cr); err != nil {
+			log.Error(err, "Failed to finalize ModelRollout")
+			return ReconcileResult{Requeue: true, AfterSeconds: 30}.Result(), nil
+		}
+		return ctrl.Result{}, nil
+	}
+
+	// ---- finalizer ----
+	if !hasFinalizer(cr, modelrolloutv1alpha1.Finalizer) {
+		if err := r.ensureFinalizer(ctx, cr); err != nil {
+			log.Error(err, "Failed to add finalizer")
+			return ReconcileResult{Requeue: true, AfterSeconds: 30}.Result(), nil
+		}
+		return ReconcileResult{Requeue: true}.Result(), nil
+	}
+
+	// ---- 8.1：retryCount 耗尽时只跑只读巡检 ----
+	if exhausted, done := r.handleRetryExhausted(ctx, cr); done {
+		return exhausted.Result(), nil
+	}
+
+	// ---- 路由 + 推进 ----
+	result, err := r.reconcileOnce(ctx, cr, log)
+	if err != nil {
+		result = r.classifyError(ctx, cr, err, result)
+	}
+
+	// ---- 末尾统一刷新 lastReconcileAt ----
+	// 读写时机固定：本轮开头读上一轮写下的值判豁免，本轮结尾统一写当前时刻。
+	// 开头就写的话 now 减它恒为 0，豁免永远触发不了（详细设计 3.3）。
+	r.touchLastReconcile(ctx, cr, result)
+
+	log.V(1).Info("Reconciled", "path", result.AfterSeconds, "progressed", result.Progressed)
+	return result.Result(), nil
+}
+
+// reconcileOnce 是路由 + 推进 + 刷新基准的一次完整轮次。
+func (r *Reconciler) reconcileOnce(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout, log logrLike) (ReconcileResult, error) {
+	path, err := r.Route(ctx, cr)
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+
+	var result ReconcileResult
+	switch path {
+	case PathSteady:
+		result, err = r.runSteadyState(ctx, cr)
+	case PathScaling:
+		result, err = r.runScaling(ctx, cr)
+	case PathFirstDeploy, PathRollout:
+		result, err = r.advance(ctx, cr)
+	case PathManualRollback:
+		result, err = r.runManualRollback(ctx, cr)
+	case PathRollbackBlocked:
+		result, err = r.runRollbackBlocked(ctx, cr)
+	default:
+		result, err = r.advance(ctx, cr)
+	}
+	_ = log
+	return result, err
+}
+
+// advance 推进当前 phase：先跑超时判定，再按 phase 分派（详细设计 4.1 第一、三步）。
+func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) (ReconcileResult, error) {
+	now := r.Clock.Now()
+
+	// 第一步：超时判定。Progress 由上一轮结果决定，这一轮先按零值判——
+	// 真正的 progress 由各阶段回填到 status，下一轮读出来。
+	verdict, err := r.CheckTimeout(cr, now, Progress{})
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	if verdict.Exempted {
+		// 排队豁免：推进 lastProgressAt 并把 reconcileSkips 加一（详细设计 3.3）。
+		r.applyExemption(ctx, cr, now)
+		return ReconcileResult{Requeue: true, AfterSeconds: int32(modelrolloutv1alpha1.DefaultSteadyStateIntervalSeconds)}, nil
+	}
+	if verdict.TimedOut {
+		return r.onTimeout(ctx, cr, verdict)
+	}
+
+	// 第三步：按 phase 分派。
+	switch cr.Status.Phase {
+	case modelrolloutv1alpha1.PhaseIdle:
+		return r.runIdle(ctx, cr)
+	case modelrolloutv1alpha1.PhasePreflight:
+		return r.runPreflight(ctx, cr)
+	case modelrolloutv1alpha1.PhaseScaleIn:
+		return r.runScaleIn(ctx, cr)
+	case modelrolloutv1alpha1.PhaseScaleOut:
+		return r.runScaleOut(ctx, cr)
+	case modelrolloutv1alpha1.PhaseWarming:
+		return r.runWarming(ctx, cr)
+	case modelrolloutv1alpha1.PhaseTrafficShift:
+		return r.runTrafficShift(ctx, cr)
+	case modelrolloutv1alpha1.PhaseAnalysis:
+		return r.runAnalysis(ctx, cr)
+	case modelrolloutv1alpha1.PhaseRollingBack:
+		return r.runRollingBack(ctx, cr)
+	case modelrolloutv1alpha1.PhaseRebuilding:
+		return r.runRebuilding(ctx, cr)
+	case modelrolloutv1alpha1.PhasePromoted:
+		return r.runPromoted(ctx, cr)
+	case modelrolloutv1alpha1.PhaseRolledBack:
+		return r.runRolledBack(ctx, cr)
+	case modelrolloutv1alpha1.PhaseFailed:
+		return r.runFailed(ctx, cr)
+	default:
+		// 未知 phase（status 被外部改坏）：重置回 Idle 重新判定。
+		return ReconcileResult{Requeue: true, AfterSeconds: 5}, nil
+	}
+}
+
+// onTimeout 把超时结论交给状态机决定去向（详细设计 3.3、3.2）。
+func (r *Reconciler) onTimeout(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout, v TimeoutVerdict) (ReconcileResult, error) {
+	next, err := r.SM.Next(cr.Status.Phase, TimeoutEvent{
+		Reason:       v.Reason,
+		FirstDeploy:  cr.Status.StableRevision == "",
+		AutoRollback: cr.Spec.AutoRollback,
+	})
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+
+	r.Events.EmitWarning(cr, v.Reason, "阶段超时")
+	return r.transition(ctx, cr, next, v.Reason)
+}
+
+// transition 是唯一改 phase 的地方：写 phase、phaseReason、phaseStartedAt，
+// 并在进入 Failed 时记下失败现场（详细设计 12.7）。
+func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout, next modelrolloutv1alpha1.Phase, reason string) (ReconcileResult, error) {
+	now := r.Clock.Now()
+	prev := cr.Status.Phase
+
+	err := r.Status.Patch(ctx, client.ObjectKeyFromObject(cr), func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if next != prev {
+			st.Phase = next
+			mt := metav1Now(now)
+			st.PhaseStartedAt = &mt
+			// 进阶段写阶段名，阶段内出异常才改写成 Event reason（详细设计 12.8）。
+			if reason == "" || next != prev {
+				st.PhaseReason = phaseReasonFor(next, reason)
+			}
+		} else if reason != "" {
+			st.PhaseReason = reason
+		}
+
+		// 进 Failed 时记现场：nodeSnapshot、failedSince、lastFailedRevision。
+		if next == modelrolloutv1alpha1.PhaseFailed && prev != modelrolloutv1alpha1.PhaseFailed {
+			st.FailedSince = timePtrFrom(now)
+			st.NodeSnapshot = r.nodeSnapshot(ctx)
+			st.LastFailedRevision = cr.Status.ActiveRevision
+		}
+		// 离开 Failed 时清现场。
+		if prev == modelrolloutv1alpha1.PhaseFailed && next != modelrolloutv1alpha1.PhaseFailed {
+			st.FailedSince = nil
+			st.NodeSnapshot = nil
+		}
+	})
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+
+	r.Events.Emit(cr, reasonOrPhase(reason, next), transitionMessage(prev, next, reason))
 
 	return ReconcileResult{
 		Requeue:      true,
 		AfterSeconds: int32(modelrolloutv1alpha1.DefaultSteadyStateIntervalSeconds),
-	}.Result(), nil
+		Progressed:   next != prev,
+	}, nil
+}
+
+// phaseReasonFor 按 12.8 的规则算出 phaseReason：
+// 进阶段写阶段名，阶段内出异常才改写成 Event reason；回 Idle 清空。
+func phaseReasonFor(phase modelrolloutv1alpha1.Phase, reason string) string {
+	if reason != "" {
+		return reason
+	}
+	if phase == modelrolloutv1alpha1.PhaseIdle {
+		return ""
+	}
+	return string(phase)
+}
+
+// reasonOrPhase 给成功迁移取阶段名当 reason（详细设计 9.2 首段）。
+func reasonOrPhase(reason string, phase modelrolloutv1alpha1.Phase) string {
+	if reason != "" {
+		return reason
+	}
+	return string(phase)
+}
+
+func transitionMessage(prev, next modelrolloutv1alpha1.Phase, reason string) string {
+	msg := "阶段从 " + string(prev) + " 迁移到 " + string(next)
+	if reason != "" {
+		msg += "，reason=" + reason
+	}
+	return msg
 }
 
 // SetupWithManager 注册 controller、watch 和 predicate。
@@ -107,12 +308,43 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 //   - Pod 事件要带 model-rollout/name 标签或 owner 指向本 CR；
 //   - Node 只看 gpu-memory-bytes 变化，创建/删除直接放行。
 //
-// 单 worker 是刻意的（MaxConcurrentReconciles 保持默认 1），理由见包注释。
-//
-// TODO(coding): 补 For/Owns/Watches 与 predicate。
+// 单 worker 是刻意的（MaxConcurrentReconciles 为 1），理由见包注释：
+// 容量计算依赖全局剩余显存，并发 reconcile 会让两个对象读到同一个剩余值，
+// 各自判断都够，实际不够（详细设计 7）。
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&modelrolloutv1alpha1.ModelRollout{}).
 		Named("modelrollout").
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
 }
+
+// ---- 小工具 ----
+
+// logrLike 只约束我们用到的日志方法，避免把整个 logr.Logger 类型写进签名。
+type logrLike interface {
+	Info(msg string, keysAndValues ...any)
+}
+
+func hasFinalizer(cr *modelrolloutv1alpha1.ModelRollout, f string) bool {
+	for _, v := range cr.Finalizers {
+		if v == f {
+			return true
+		}
+	}
+	return false
+}
+
+// shortDigest 取 digest 前 12 位给日志用。
+func shortDigest(d string) string {
+	if len(d) <= 12 {
+		return d
+	}
+	return d[:12]
+}
+
+// errNotFound 便于调用方统一判断。
+func errNotFound(err error) bool { return apierrors.IsNotFound(err) }
+
+var _ = corev1.Pod{}
+var _ = errors.Is

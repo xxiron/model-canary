@@ -19,15 +19,51 @@ package analyze
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/sjx/model-rollout/internal/clock"
 )
 
 // ErrNotImplemented 是骨架阶段的占位错误。
 var ErrNotImplemented = errors.New("not implemented")
+
+// metricsPort 是 vLLM 容器的 /metrics 端口（详细设计 2.2 的 servicePort 默认值）。
+// 采样直连 PodIP，不走 Service。
+const metricsPort = "8000"
+
+// defaultMetricsTimeout 是单次拉 /metrics 的默认超时。
+// 采样间隔是 10 秒（详细设计 5.3），单轮要在间隔内结束，所以取 4 秒。
+const defaultMetricsTimeout = 4 * time.Second
+
+// stateTTL 是差分状态的最长保留时间。
+// Analyzer1 在 Reconciler 里是单例，会被多个 ModelRollout 共用：每次采样只能更新
+// 本次出现的 Pod，不能整体替换状态，否则两个发布交替采样会互相清掉基线。
+// 已经不再出现的 Pod（发布结束、Pod 删除）过这么久清掉，避免 Map 随发布次数变大。
+const stateTTL = 30 * time.Minute
+
+// 采样失败的原因分类，决定要不要更新差分基线。
+var (
+	// errNoMetric：这次抓取里没有规则要求的指标，等于这条指标采不到数据。
+	errNoMetric = errors.New("指标不存在")
+	// errNoBaseline：没有上一轮快照，没法定差分。
+	errNoBaseline = errors.New("指标没有上一轮快照")
+	// errCounterReset：累计值回退，说明进程重启过，这个点没有有效差值。
+	errCounterReset = errors.New("histogram 累计值回退")
+	// errBucketSetChanged：桶上界集合变了，两次采样没法逐桶做差。
+	errBucketSetChanged = errors.New("histogram bucket 上界集合变化")
+	// errNoObservations：采样区间内一个观测都没有，分位数无定义。
+	errNoObservations = errors.New("采样区间内没有观测")
+)
 
 // Analyzer 是观察期分析器的接口形态，Reconciler 只依赖它（详细设计 6.1、第 10 节）。
 type Analyzer interface {
@@ -40,6 +76,9 @@ type Analyzer interface {
 // Sample 是一次采样。
 type Sample struct {
 	// Collected 为 false 表示这个点没采到（有 gate 为 True 的 Pod 但拉不到数据）。
+	//
+	// 首个点（没有上一轮快照可差）也返回 false：详细设计 5.3 要求直接把第一个点丢弃。
+	// 调用方应按 5.3 区分「丢弃这个点」和「这个点不达标」两种处理。
 	Collected bool
 	TakenAt   time.Time
 	Values    []v1alpha1.MetricValue
@@ -58,22 +97,424 @@ type Verdict struct {
 type Analyzer1 struct {
 	// Timeout 是单次拉 /metrics 的超时。
 	Timeout time.Duration
+	// Clock 是时间来源，nil 时用 clock.Real{}（详细设计第 10 节：不许直接用 time.Now）。
+	Clock clock.Clock
+	// Client 是拉 /metrics 用的 HTTP 客户端，nil 时用内置的受控客户端。
+	Client *http.Client
+
+	// mu 保护 prev。Reconciler 可能并发调用 Sample，同一份差分状态不能被两个
+	// 采样点同时读改写，否则两次采样会从同一个基线出发重复计数。
+	mu sync.Mutex
+	// prev 是每个 Pod 上一轮抓取的累计快照，histogram 差分要用（详细设计 5.3）。
+	// 键是 Pod UID。Analyzer1 被所有 ModelRollout 共用，所以只能增改本次出现的 Pod，
+	// 不能整体替换，否则两个发布交替采样会互相清掉基线。
+	prev map[string]*podSample
+}
+
+// podSample 是单个 Pod 一次抓取的累计快照。
+type podSample struct {
+	// histograms 的键是去掉 _bucket 后缀的指标名，值是该 histogram 的
+	// le 上界（秒）到累计计数的映射。
+	histograms map[string]map[float64]float64
+	// counts 是指标名到 _count 累计值的映射，在缺 +Inf 桶时当总数用。
+	counts map[string]float64
+	// gauges 是指标名到 gauge 值的映射。
+	gauges map[string]float64
+	// seenAt 是最后一次被采到的时间，用于清理已经消失的 Pod。
+	seenAt time.Time
 }
 
 // Sample 实现 Analyzer。
 //
-// TODO(coding): 实现详细设计 5.3 的采样：拉 /metrics、解析 histogram bucket、
-// 与上一轮采样做差、按 le 合并多 Pod、按 quantilePercent 插值，秒统一换算成毫秒。
-func (a *Analyzer1) Sample(_ context.Context, _ []*corev1.Pod, _ []v1alpha1.MetricRule) Sample {
-	return Sample{}
+// 流程（详细设计 5.3）：
+//  1. 并发对每个 gate 为 True 的 Pod 拉一次 /metrics；任何一个失败，整个点不达标；
+//  2. histogram 规则先用上一轮快照做差，再按 le 跨 Pod 求和，最后对合并分布插值；
+//  3. gauge 规则直接读当前值；
+//  4. 秒统一换算成毫秒；
+//  5. 首个点没有前值可差，直接丢弃（Collected=false）。
+//
+// 只有整个点全部成功才更新差分基线；采集失败的点不更新，下一个点覆盖整个空档。
+// 更新时只动本次出现的 Pod，不整体替换状态：Analyzer1 是单例，多发布共用。
+func (a *Analyzer1) Sample(ctx context.Context, pods []*corev1.Pod, rules []v1alpha1.MetricRule) Sample {
+	now := a.now()
+
+	// 没有 gate 为 True 的 Pod：本点记无效，validSamples 不加、超标计数不动（详细设计 5.3）。
+	if len(pods) == 0 {
+		return Sample{TakenAt: now}
+	}
+	// 显式置空 metrics 表示不做指标判定，只按 duration 到期通过（详细设计 2.2）。
+	if len(rules) == 0 {
+		return Sample{Collected: true, TakenAt: now}
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	scraped, err := a.scrapeAll(ctx, pods)
+	if err != nil {
+		// 拉不到数据：这个点不达标。基线不动，让下一个成功点覆盖整个空档，
+		// 否则失败期间的请求会从分布里凭空消失。
+		a.pruneLocked(now)
+		return Sample{TakenAt: now}
+	}
+
+	cur := scraped
+
+	// 有 histogram 规则但还没有上一轮快照：首个点，或观察期内新补出来的 Pod。
+	// 没有前值可差，整个点丢弃，同时把所有 Pod 重新基线化，从下一个点起算（详细设计 5.3）。
+	if needsHistogramBaseline(rules) && !a.baselinesReady(cur, rules) {
+		a.updateLocked(cur, now)
+		return Sample{TakenAt: now}
+	}
+
+	values := make([]v1alpha1.MetricValue, 0, len(rules))
+	for _, rule := range rules {
+		value, err := a.evaluateRule(rule, cur)
+		if err != nil {
+			// 累计值回退、桶边界变化、区间内没有观测：这些情况下旧基线已经不能再用，
+			// 直接重新基线化；其余错误（缺指标等）保留旧基线，让下一个点覆盖空档。
+			if rebaseline(err) {
+				a.updateLocked(cur, now)
+			}
+			return Sample{TakenAt: now}
+		}
+		values = append(values, v1alpha1.MetricValue{Name: rule.Name, Value: value})
+	}
+
+	a.updateLocked(cur, now)
+	return Sample{Collected: true, TakenAt: now, Values: values}
 }
 
 // Judge 实现 Analyzer。
 //
-// TODO(coding): 实现详细设计 5.3 的判定：每条规则都不超阈值才算这个点通过；
-// 判定失败时 reason 里写清哪条指标、阈值、实测值三个数。
-func (a *Analyzer1) Judge(_ Sample, _ []v1alpha1.MetricRule) Verdict {
-	return Verdict{}
+// 每条规则都不超阈值才算这个点通过；判定失败时 reason 里写清哪条指标、阈值、
+// 实测值三个数（详细设计 5.3，第 1053 行）。
+func (a *Analyzer1) Judge(sample Sample, rules []v1alpha1.MetricRule) Verdict {
+	// 没配判据就只按观察期到期通过（详细设计 2.2）。
+	if len(rules) == 0 {
+		return Verdict{Pass: true, Reason: "未配置指标判据"}
+	}
+	// 没采到数据（含 gate 为 True 的 Pod 拉不到数据）和指标超标共用一个计数，
+	// 对使用者来说两者是同一件事：这个点没通过（详细设计 5.3）。
+	if !sample.Collected {
+		return Verdict{Pass: false, Reason: "采样点未采到数据，按不达标处理"}
+	}
+
+	values := make(map[string]int64, len(sample.Values))
+	for _, value := range sample.Values {
+		values[value.Name] = value.Value
+	}
+
+	observed := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		value, ok := values[rule.Name]
+		if !ok {
+			return Verdict{
+				Pass:      false,
+				Metric:    rule.Name,
+				Threshold: rule.Threshold,
+				Reason: fmt.Sprintf("指标 %s 没有采样值（阈值 %d%s），无法判定",
+					rule.Name, rule.Threshold, ruleUnit(rule)),
+			}
+		}
+		if value > rule.Threshold {
+			reason := fmt.Sprintf("指标 %s 实测 %d%s，超过阈值 %d%s",
+				rule.Name, value, ruleUnit(rule), rule.Threshold, ruleUnit(rule))
+			if rule.QuantilePercent != 0 {
+				reason = fmt.Sprintf("指标 %s 的 P%d 为 %d%s，超过阈值 %d%s",
+					rule.Name, rule.QuantilePercent, value, ruleUnit(rule),
+					rule.Threshold, ruleUnit(rule))
+			}
+			return Verdict{
+				Pass:      false,
+				Metric:    rule.Name,
+				Observed:  value,
+				Threshold: rule.Threshold,
+				Reason:    reason,
+			}
+		}
+		if rule.QuantilePercent != 0 {
+			observed = append(observed, fmt.Sprintf("%s P%d=%d%s",
+				rule.Name, rule.QuantilePercent, value, ruleUnit(rule)))
+			continue
+		}
+		observed = append(observed, fmt.Sprintf("%s=%d%s", rule.Name, value, ruleUnit(rule)))
+	}
+
+	return Verdict{Pass: true, Reason: "指标均在阈值内：" + strings.Join(observed, "；")}
+}
+
+// scrapeAll 并发抓取所有 Pod 的 /metrics。
+//
+// 任何一个 Pod 失败就返回错误：不能只拿剩下的副本算，少采一个副本会让分位数
+// 系统性偏乐观（详细设计 5.3）。
+func (a *Analyzer1) scrapeAll(ctx context.Context, pods []*corev1.Pod) (map[string]*podSample, error) {
+	type result struct {
+		key    string
+		sample *podSample
+		err    error
+	}
+
+	results := make(chan result, len(pods))
+	for _, pod := range pods {
+		go func(pod *corev1.Pod) {
+			sample, err := a.scrapePod(ctx, pod)
+			results <- result{key: podKey(pod), sample: sample, err: err}
+		}(pod)
+	}
+
+	out := make(map[string]*podSample, len(pods))
+	var firstErr error
+	for range pods {
+		res := <-results
+		if res.err != nil {
+			if firstErr == nil {
+				firstErr = res.err
+			}
+			continue
+		}
+		out[res.key] = res.sample
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
+
+// scrapePod 拉一个 Pod 的 /metrics 并解析。
+func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample, error) {
+	ip := strings.TrimSpace(pod.Status.PodIP)
+	if ip == "" {
+		return nil, fmt.Errorf("Pod %s 没有 PodIP", pod.Name)
+	}
+
+	timeout := a.Timeout
+	if timeout <= 0 {
+		timeout = defaultMetricsTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	url := "http://" + net.JoinHostPort(ip, metricsPort) + "/metrics"
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := a.client().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("Pod %s 拉取 %s: %w", pod.Name, url, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Pod %s 的 %s 返回 %s", pod.Name, url, resp.Status)
+	}
+	scraped, err := parseScrape(io.LimitReader(resp.Body, maxScrapeBytes))
+	if err != nil {
+		return nil, fmt.Errorf("Pod %s 的 /metrics 解析失败: %w", pod.Name, err)
+	}
+	return &podSample{
+		histograms: scraped.histograms,
+		counts:     scraped.counts,
+		gauges:     scraped.gauges,
+	}, nil
+}
+
+// evaluateRule 按一条规则算这个点的实测值，单位与规则的 Unit 一致。
+func (a *Analyzer1) evaluateRule(rule v1alpha1.MetricRule, cur map[string]*podSample) (int64, error) {
+	if rule.QuantilePercent == 0 {
+		// quantilePercent 为 0：直接读 gauge（详细设计 2.2）。
+		return gaugeValue(rule, cur)
+	}
+	// 1 到 100：按 histogram 的 bucket 插值。
+	return a.histogramValue(rule, cur)
+}
+
+// gaugeValue 直接读 gauge。
+//
+// 设计文档没有规定多 Pod 的 gauge 怎么聚合，这里取最大值（最差副本）：
+// 和分位数一样，不能因为某个副本正常就掩盖另一个副本的问题。
+func gaugeValue(rule v1alpha1.MetricRule, cur map[string]*podSample) (int64, error) {
+	worst := math.Inf(-1)
+	for _, sample := range cur {
+		value, ok := sample.gauges[rule.Name]
+		if !ok || math.IsNaN(value) || math.IsInf(value, 0) {
+			return 0, fmt.Errorf("%w: %s", errNoMetric, rule.Name)
+		}
+		if value > worst {
+			worst = value
+		}
+	}
+	if math.IsInf(worst, -1) {
+		// cur 为空，理论上到不了：Sample 已经挡掉没有 Pod 的点。
+		return 0, fmt.Errorf("%w: %s", errNoMetric, rule.Name)
+	}
+	return int64(math.Round(worst)), nil
+}
+
+// histogramValue 先差分、再按 le 合并各 Pod、最后插值（详细设计 5.3）。
+func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur map[string]*podSample) (int64, error) {
+	base := histogramBase(rule.Name)
+
+	var (
+		diffs  []map[float64]float64
+		totals []float64
+	)
+	for key, sample := range cur {
+		curBuckets, ok := sample.histograms[base]
+		if !ok {
+			return 0, fmt.Errorf("%w: %s", errNoMetric, base)
+		}
+		prev, ok := a.prev[key]
+		if !ok {
+			return 0, fmt.Errorf("%w: %s", errNoBaseline, base)
+		}
+		prevBuckets, ok := prev.histograms[base]
+		if !ok {
+			return 0, fmt.Errorf("%w: %s", errNoBaseline, base)
+		}
+
+		diff, err := diffHistogram(prevBuckets, curBuckets)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", base, err)
+		}
+
+		countDiff := sample.counts[base] - prev.counts[base]
+		if countDiff < -1e-9 {
+			return 0, fmt.Errorf("%s: %w", base, errCounterReset)
+		}
+		if countDiff < 0 {
+			countDiff = 0
+		}
+
+		diffs = append(diffs, diff)
+		totals = append(totals, countDiff)
+	}
+	if len(diffs) == 0 {
+		return 0, fmt.Errorf("%w: %s", errNoMetric, base)
+	}
+
+	merged := mergeHistogram(diffs, totals)
+	seconds, ok := merged.quantile(float64(rule.QuantilePercent))
+	if !ok {
+		return 0, fmt.Errorf("%w: %s", errNoObservations, base)
+	}
+
+	// vLLM histogram 的上界是秒，unit 为 ms 时把结果换算成毫秒再比较（详细设计 2.2、5.3）。
+	if ruleUnit(rule) == "ms" {
+		seconds *= 1000
+	}
+	return int64(math.Round(seconds)), nil
+}
+
+// needsHistogramBaseline 判断这组规则里有没有需要差分的 histogram 规则。
+func needsHistogramBaseline(rules []v1alpha1.MetricRule) bool {
+	for _, rule := range rules {
+		if rule.QuantilePercent != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// baselinesReady 检查每条 histogram 规则在每个 Pod 上都有上一轮快照。
+// 当前抓取缺这条指标时交给 evaluateRule 按「采不到数据」处理，不在这里当成没基线。
+func (a *Analyzer1) baselinesReady(cur map[string]*podSample, rules []v1alpha1.MetricRule) bool {
+	for _, rule := range rules {
+		if rule.QuantilePercent == 0 {
+			continue
+		}
+		base := histogramBase(rule.Name)
+		for key, sample := range cur {
+			if sample.histograms[base] == nil {
+				continue
+			}
+			prev, ok := a.prev[key]
+			if !ok || prev.histograms[base] == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// rebaseline 判断这个错误是不是应该把当前抓取直接当成新基线。
+func rebaseline(err error) bool {
+	return errors.Is(err, errCounterReset) ||
+		errors.Is(err, errBucketSetChanged) ||
+		errors.Is(err, errNoObservations)
+}
+
+// updateLocked 把本次抓取的快照合并进差分状态。
+//
+// 只更新本次出现的 Pod，不清掉其它 ModelRollout 的状态：Analyzer1 是 Reconciler
+// 里的单例，两个发布交替采样时不能互相冲掉基线。
+func (a *Analyzer1) updateLocked(cur map[string]*podSample, now time.Time) {
+	if a.prev == nil {
+		a.prev = make(map[string]*podSample, len(cur))
+	}
+	for key, sample := range cur {
+		sample.seenAt = now
+		a.prev[key] = sample
+	}
+	a.pruneLocked(now)
+}
+
+// pruneLocked 清掉超过 stateTTL 没有再被采到的 Pod，避免 Map 随发布次数一直变大。
+func (a *Analyzer1) pruneLocked(now time.Time) {
+	for key, sample := range a.prev {
+		if now.Sub(sample.seenAt) > stateTTL {
+			delete(a.prev, key)
+		}
+	}
+}
+
+// podKey 是差分状态的键。优先用 UID：Pod 重建后名字会变，但同名同 IP 的新 Pod
+// 不能继承旧 Pod 的累计值。
+func podKey(pod *corev1.Pod) string {
+	if pod.UID != "" {
+		return string(pod.UID)
+	}
+	if pod.Name != "" {
+		return pod.Name
+	}
+	return pod.Status.PodIP
+}
+
+// now 统一从注入的 Clock 取时间（详细设计第 10 节）。
+func (a *Analyzer1) now() time.Time {
+	if a.Clock != nil {
+		return a.Clock.Now()
+	}
+	return clock.Real{}.Now()
+}
+
+// client 返回拉 /metrics 用的 HTTP 客户端。
+//
+// 默认客户端禁用代理和重定向：PodIP 是集群内地址，走 HTTP(S)_PROXY 会打不中；
+// 重定向则可能把 /metrics 请求带到集群外。
+func (a *Analyzer1) client() *http.Client {
+	if a.Client != nil {
+		return a.Client
+	}
+	return defaultMetricsClient
+}
+
+var defaultMetricsClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy: nil,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// ruleUnit 返回比较用的单位，空值按 CRD 默认的 ms 处理。
+func ruleUnit(rule v1alpha1.MetricRule) string {
+	if rule.Unit == "" {
+		return "ms"
+	}
+	return rule.Unit
 }
 
 var _ Analyzer = (*Analyzer1)(nil)

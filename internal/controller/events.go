@@ -17,56 +17,106 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 )
+
+// eventDedupWindow 是同一个 (对象, reason) 的去重窗口（详细设计 9.1 规定 5 分钟）。
+//
+// 稳态巡检 30 秒一轮，不去重的话一次容量拒绝会每 30 秒刷一条 CapacityInsufficient，
+// Event 列表很快被同一句话占满，真正的新情况反而被埋掉。
+const eventDedupWindow = 5 * time.Minute
 
 // EventRecorder 发阶段迁移和异常 Event（详细设计 1.2、9.2）。
 //
 // 两条规则：
 //  1. reason 用 v1alpha1 里 9.2 的枚举，不自造；成功迁移的 reason 直接取阶段名。
-//  2. 同一对象同一 reason 在 5 分钟内只发一次（详细设计 9.1）。稳态巡检 30 秒一轮，
-//     不去重的话一次容量拒绝会每 30 秒刷一条 CapacityInsufficient，Event 列表很快被
-//     同一句话占满，真正的新情况反而被埋掉。
+//  2. 同一对象同一 reason 在 5 分钟内只发一次。
 //
 // 不参与状态判定：判定看 status 和 Phase，不看 Event。
 type EventRecorder struct {
 	Recorder record.EventRecorder
 	// Dedup 是去重窗口，默认 5 分钟。
 	Dedup time.Duration
+	// Now 可注入，测试里替换。
+	Now func() time.Time
 
 	mu   sync.Mutex
 	last map[string]time.Time
-	now  func() time.Time
 }
 
-// NewEventRecorder 构造带去重的 Event 记录器。
+// NewEventRecorder 构造带去重的 Event 记录器。now 为 nil 时用 time.Now。
 func NewEventRecorder(rec record.EventRecorder, now func() time.Time) *EventRecorder {
 	if now == nil {
 		now = time.Now
 	}
-	return &EventRecorder{Recorder: rec, Dedup: 5 * time.Minute, last: map[string]time.Time{}, now: now}
+	return &EventRecorder{
+		Recorder: rec,
+		Dedup:    eventDedupWindow,
+		Now:      now,
+		last:     map[string]time.Time{},
+	}
 }
 
 // Emit 发一条 Event。同一个 (kind, name, reason) 在窗口内重复触发会被丢掉。
 //
-// TODO(coding): 接入 record.EventRecorder，并把 message 按 9.2 的要求带上定位信息
-// （例如权重加载失败要带 exitCode、restartCount、容器名、modelMemoryBytes 和节点显存标签）。
-func (e *EventRecorder) Emit(_ runtime.Object, _, _ string) error {
-	return ErrNotImplemented
+// message 要带上定位信息（详细设计 5.4）：权重加载失败要带 exitCode、restartCount、
+// 容器名、modelMemoryBytes 和命中节点的 gpu-memory-bytes，用户才能判断是不是声明值写错了。
+func (e *EventRecorder) Emit(obj runtime.Object, reason, message string) error {
+	kind, name, err := objectIdentity(obj)
+	if err != nil {
+		return err
+	}
+
+	key := kind + "/" + name + "/" + reason
+	if !e.shouldEmit(key) {
+		return nil
+	}
+
+	e.Recorder.Event(obj, corev1.EventTypeNormal, reason, message)
+	return nil
 }
 
-// shouldEmit 判断这次要不要真的发。now 必须从 clock 注入，测试才能快进。
+// EmitWarning 发一条 Warning 类型的 Event，去重规则同 Emit。
+func (e *EventRecorder) EmitWarning(obj runtime.Object, reason, message string) error {
+	kind, name, err := objectIdentity(obj)
+	if err != nil {
+		return err
+	}
+
+	key := kind + "/" + name + "/w/" + reason
+	if !e.shouldEmit(key) {
+		return nil
+	}
+
+	e.Recorder.Event(obj, corev1.EventTypeWarning, reason, message)
+	return nil
+}
+
+// shouldEmit 判断这次要不要真的发。Now 必须可注入，测试才能快进。
 func (e *EventRecorder) shouldEmit(key string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	now := e.now()
+
+	now := e.Now()
 	if t, ok := e.last[key]; ok && now.Sub(t) < e.Dedup {
 		return false
 	}
 	e.last[key] = now
 	return true
+}
+
+// objectIdentity 取出 (kind, name) 做去重键。
+func objectIdentity(obj runtime.Object) (kind, name string, err error) {
+	accessor, err := meta.Accessor(obj)
+	if err != nil {
+		return "", "", fmt.Errorf("EventRecorder: read object meta: %w", err)
+	}
+	return fmt.Sprintf("%T", obj), accessor.GetName(), nil
 }

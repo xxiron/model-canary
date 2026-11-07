@@ -17,7 +17,6 @@ limitations under the License.
 package controller
 
 import (
-	"context"
 	"time"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -34,18 +33,28 @@ import (
 type Path string
 
 const (
-	PathFirstDeploy     Path = "FirstDeploy"
-	PathRollout         Path = "Rollout"
-	PathScaling         Path = "Scaling"
-	PathSteady          Path = "Steady"
-	PathManualRollback  Path = "ManualRollback"
+	// PathFirstDeploy：stableRevision 为空，走 4.2。
+	PathFirstDeploy Path = "FirstDeploy"
+	// PathRollout：换版本发布，走 4.3 或 4.4。
+	PathRollout Path = "Rollout"
+	// PathScaling：只改 replicas，走 4.8。
+	PathScaling Path = "Scaling"
+	// PathSteady：稳态六件事。
+	PathSteady Path = "Steady"
+	// PathManualRollback：人工回滚，走 4.6。
+	PathManualRollback Path = "ManualRollback"
+	// PathRollbackBlocked：指纹命中 lastFailedFingerprint，只发 Event。
 	PathRollbackBlocked Path = "RollbackBlocked"
 )
 
-// ReconcileResult 是每条路径的返回值。比 ctrl.Result 多一个 Progressed，
-// 给 checkTimeout 的 Progress 判定供货（详细设计 3.3「有进展」的定义）。
+// ReconcileResult 是每条路径的返回值。
+//
+// 比 ctrl.Result 多一个 Progressed：checkTimeout 需要「这一轮有没有进展」这个输入，
+// 而进展的定义（详细设计 3.3）跨了阶段、Pod、指标、预热四类信号，只有各阶段自己知道。
 type ReconcileResult struct {
-	Requeue      bool
+	// Requeue 表示要重排；配合 AfterSeconds 决定多久后。
+	Requeue bool
+	// AfterSeconds 是下次重排的延迟。0 表示不重排。
 	AfterSeconds int32
 	// Progressed 表示这一轮算有进展。
 	Progressed bool
@@ -60,45 +69,22 @@ func (r ReconcileResult) Result() ctrl.Result {
 }
 
 // NewReconciler 是生产环境的组装点：所有依赖在这里一次性注入。
-// cmd/main.go 只调这个函数，不直接拼字段，保证 envtest 里的 NewTestReconciler
-// 和生产路径注入的是同一组接口（详细设计第 10 节）。
+// cmd/main.go 只调这个函数，保证 envtest 里的 NewTestReconciler 和生产路径
+// 注入的是同一组接口（详细设计第 10 节）。
 func NewReconciler(mgr ctrl.Manager) *Reconciler {
 	return &Reconciler{
-		Client:  mgr.GetClient(),
-		Scheme:  mgr.GetScheme(),
-		Clock:   clock.Real{},
-		Status:  &StatusStore{Client: mgr.GetClient()},
-		Events:  NewEventRecorder(mgr.GetEventRecorderFor("modelrollout-controller"), nil),
-		SM:      StateMachine{},
-		Pods:    &pod.Manager{Client: mgr.GetClient(), Namespace: ""},
-		Traffic: &traffic.Manager{Client: mgr.GetClient()},
-		Prober:  &probe.Prober1{},
+		Client:   mgr.GetClient(),
+		Scheme:   mgr.GetScheme(),
+		Clock:    clock.Real{},
+		Status:   &StatusStore{Client: mgr.GetClient()},
+		Events:   NewEventRecorder(mgr.GetEventRecorderFor("modelrollout-controller"), nil),
+		SM:       StateMachine{},
+		Pods:     &pod.Manager{Client: mgr.GetClient()},
+		Traffic:  &traffic.Manager{Client: mgr.GetClient()},
+		Prober:   &probe.Prober1{},
 		Analyzer: &analyze.Analyzer1{},
-		Backer:  &rollback.Rollbacker{},
+		Backer:   &rollback.Rollbacker{},
 	}
-}
-
-// Route 是 4.1 路由图的实现：读 CR，按 finalizer / 阶段 / 指纹与基准的差异决定这一轮走哪条路。
-//
-// 判定顺序是死的，不能换（详细设计 4.1 第二步）：
-//  1. 先看 retry 变没变，变了就先清 lastFailedFingerprint；
-//  2. 再看指纹有没有命中 lastFailedFingerprint，命中就只写 condition 不动作；
-//  3. 最后看指纹变没变：变了进回滚或发布，没变就是稳态。
-//
-// 另有两条容易写错的：先看要不要发布、再看要不要扩缩容（反过来会先按新副本数把旧版本扩容，
-// 吃掉 surge 需要的显存）；Failed 是终态，三个基准任一变化都算重启信号，包括只改 replicas，
-// 这时不看 conflictPolicy。
-//
-// TODO(coding): 实现 4.1 的路由图，包括 abort/reject 分支和「等 canary 从列表消失再回入口重走」。
-func (r *Reconciler) Route(_ context.Context, _ ctrl.Request) (Path, error) {
-	return "", ErrNotImplemented
-}
-
-// Step 是 4.1 第三步的分派：按当前 phase 调对应阶段的实现（4.2 到 4.9、5.3）。
-//
-// TODO(coding): 按详细设计 4.1 末段的分派表实现。
-func (r *Reconciler) Step(_ context.Context, _ ctrl.Request) (ReconcileResult, error) {
-	return ReconcileResult{}, ErrNotImplemented
 }
 
 // secondsToDuration 把秒数转成 Duration，0 表示不重排。
@@ -109,5 +95,19 @@ func secondsToDuration(s int32) time.Duration {
 	return time.Duration(s) * time.Second
 }
 
-// 便于测试直接构造 key。
-var _ = struct{}{}
+// mergeRequeue 取多个「下次时间」里最小的那个（详细设计 12.6）。
+//
+// 同一轮里可能算出多个不同的下次时间，比如探测失败要 5 秒后重试、稳态巡检 30 秒。
+// 取大的会把紧急的重试拖成 30 秒。
+func mergeRequeue(after ...int32) int32 {
+	best := int32(0)
+	for _, v := range after {
+		if v <= 0 {
+			continue
+		}
+		if best == 0 || v < best {
+			best = v
+		}
+	}
+	return best
+}

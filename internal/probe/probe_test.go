@@ -1,0 +1,1115 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package probe
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/sjx/model-rollout/api/v1alpha1"
+)
+
+// 这些用例对应详细设计 5.2 的就绪判定流程图和 8.2 的退避策略。
+// 每条用例都盯死一个判据，尤其是两个计数器独立、加载窗口跳过、
+// 以及「哪些失败才算传输层失败」这三处最容易写串的地方。
+
+// ---- 假 vLLM ----
+
+// fakeVLLM 用 httptest 起一个假的 vLLM，按 OpenAI 兼容协议回应（详细设计 5.2）。
+type fakeVLLM struct {
+	srv *httptest.Server
+
+	mu          sync.Mutex
+	modelHits   int
+	probeHits   int
+	probeBodies [][]byte
+	inFlight    int
+	maxInFlight int
+
+	// 行为开关，测试里改完再发探测。
+	delay       time.Duration
+	statusCode  int
+	emptyToken  bool
+	emptyModels bool
+}
+
+func newFakeVLLM(t *testing.T) *fakeVLLM {
+	t.Helper()
+	f := &fakeVLLM{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/models", f.handleModels)
+	mux.HandleFunc(v1alpha1.ReadinessPathChatCompletions, f.handleProbe)
+	mux.HandleFunc(v1alpha1.ReadinessPathCompletions, f.handleProbe)
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeVLLM) addr() (string, int32) {
+	addr := f.srv.Listener.Addr().(*net.TCPAddr)
+	return addr.IP.String(), int32(addr.Port)
+}
+
+func (f *fakeVLLM) setDelay(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.delay = d
+}
+
+func (f *fakeVLLM) setStatus(code int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statusCode = code
+}
+
+func (f *fakeVLLM) setEmptyToken(empty bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.emptyToken = empty
+}
+
+func (f *fakeVLLM) setEmptyModels(empty bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.emptyModels = empty
+}
+
+func (f *fakeVLLM) modelHitsCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.modelHits
+}
+
+func (f *fakeVLLM) probeHitsCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.probeHits
+}
+
+func (f *fakeVLLM) maxConcurrent() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.maxInFlight
+}
+
+func (f *fakeVLLM) bodies() [][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]byte, len(f.probeBodies))
+	copy(out, f.probeBodies)
+	return out
+}
+
+func (f *fakeVLLM) handleModels(w http.ResponseWriter, _ *http.Request) {
+	f.mu.Lock()
+	f.modelHits++
+	empty := f.emptyModels
+	f.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	if empty {
+		_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+		return
+	}
+	_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"test-model","object":"model"}]}`))
+}
+
+func (f *fakeVLLM) handleProbe(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+
+	f.mu.Lock()
+	f.probeHits++
+	f.probeBodies = append(f.probeBodies, body)
+	f.inFlight++
+	if f.inFlight > f.maxInFlight {
+		f.maxInFlight = f.inFlight
+	}
+	delay, status, empty := f.delay, f.statusCode, f.emptyToken
+	f.mu.Unlock()
+
+	defer func() {
+		f.mu.Lock()
+		f.inFlight--
+		f.mu.Unlock()
+	}()
+
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if status != 0 {
+		http.Error(w, `{"error":"boom"}`, status)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	completions := r.URL.Path == v1alpha1.ReadinessPathCompletions
+	switch {
+	case completions && empty:
+		_, _ = w.Write([]byte(`{"choices":[{"text":""}]}`))
+	case completions:
+		_, _ = w.Write([]byte(`{"choices":[{"text":"ok"}]}`))
+	case empty:
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":""}}]}`))
+	default:
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}
+}
+
+// ---- 造 Pod 与 spec ----
+
+// newPod 造一个「已经跑过加载窗口、容器就绪」的 Pod。
+// StartedAt 往前推 2 小时，保证不在 loadTimeoutSeconds 的加载窗口内（详细设计 5.2）。
+func newPod(uid, release string, index int32, ip string, port int32) *corev1.Pod {
+	started := time.Now().Add(-2 * time.Hour)
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   fmt.Sprintf("cr-%s-%d", release, index),
+			UID:    types.UID(uid),
+			Labels: map[string]string{v1alpha1.LabelRelease: release},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:  "vllm",
+				Ports: []corev1.ContainerPort{{ContainerPort: port}},
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase:     corev1.PodRunning,
+			PodIP:     ip,
+			StartTime: &metav1.Time{Time: started},
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:         "vllm",
+				Ready:        true,
+				RestartCount: 0,
+				State: corev1.ContainerState{
+					Running: &corev1.ContainerStateRunning{StartedAt: metav1.Time{Time: started}},
+				},
+			}},
+		},
+	}
+}
+
+// testSpec 是探测用的 spec：TTFT 阈值 500 毫秒，加载窗口 60 秒。
+func testSpec(port int32) v1alpha1.ModelRolloutSpec {
+	return v1alpha1.ModelRolloutSpec{
+		Replicas:            1,
+		ServicePort:         port,
+		ReadinessPath:       v1alpha1.ReadinessPathChatCompletions,
+		ReadinessTTFTMillis: 500,
+		LoadTimeoutSeconds:  60,
+	}
+}
+
+// readyState 是一个「上一轮探测成功过」的位置状态。
+func readyState(uid string) v1alpha1.ProbeState {
+	return v1alpha1.ProbeState{
+		PodUID:          uid,
+		ModelID:         "test-model",
+		EverSucceeded:   true,
+		RestartSnapshot: &v1alpha1.RestartSnapshot{Count: 0, SeenAt: &metav1.Time{Time: time.Now()}},
+	}
+}
+
+// closedTCPAddr 返回一个已经关掉的本地地址，用它模拟传输层失败（连接被拒）。
+func closedTCPAddr(t *testing.T) *net.TCPAddr {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := l.Addr().(*net.TCPAddr)
+	if err := l.Close(); err != nil {
+		t.Fatalf("close listener: %v", err)
+	}
+	return addr
+}
+
+func mustProbe(t *testing.T, p *Prober1, pods []*corev1.Pod, spec v1alpha1.ModelRolloutSpec, state map[string]v1alpha1.ProbeState) ProbeAllResult {
+	t.Helper()
+	got, err := p.ProbeAll(context.Background(), pods, spec, state)
+	if err != nil {
+		t.Fatalf("ProbeAll returned error: %v", err)
+	}
+	return got
+}
+
+func onlyResult(t *testing.T, got ProbeAllResult) ProbeResult {
+	t.Helper()
+	if len(got.Results) != 1 {
+		t.Fatalf("want exactly 1 probe result, got %d", len(got.Results))
+	}
+	return got.Results[0]
+}
+
+// ---- 冷启动 ----
+
+// 冷启动成功的 Pod：本轮探测通过，everSucceeded 置 true，modelID 缓存进状态。
+func TestColdStartSucceeds(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+	res := onlyResult(t, got)
+
+	if !res.Ready {
+		t.Fatalf("cold-start pod must be ready, reason=%q", res.Reason)
+	}
+	if res.Degraded {
+		t.Fatal("a fresh pod must not be reported as degraded")
+	}
+	if res.Slot != (v1alpha1.Slot{Release: "rel-1", Index: 0}) {
+		t.Fatalf("slot = %v, want rel-1/0", res.Slot)
+	}
+	if res.PodUID != "uid-1" || res.PodName != pod.Name {
+		t.Fatalf("result 必须回填 Pod 名和 UID，got name=%q uid=%q", res.PodName, res.PodUID)
+	}
+
+	st := got.States["rel-1/0"]
+	if !st.EverSucceeded {
+		t.Fatal("success must set everSucceeded (详细设计 5.2)")
+	}
+	if st.ProbeFailStreak != 0 || st.ProbeDegradeStreak != 0 || st.ProbeRecoverStreak != 0 {
+		t.Fatalf("unexpected counters after success: %+v", st)
+	}
+	if st.Degraded {
+		t.Fatal("success must not leave degraded set")
+	}
+	if st.ModelID != "test-model" {
+		t.Fatalf("modelID = %q, want test-model", st.ModelID)
+	}
+	if st.PodUID != "uid-1" {
+		t.Fatalf("podUID = %q, want uid-1", st.PodUID)
+	}
+	if st.RestartSnapshot == nil || st.RestartSnapshot.SeenAt == nil {
+		t.Fatal("restartSnapshot 要记下 restartCount 和看到它的时间（详细设计 5.4）")
+	}
+}
+
+// 模型 id 按 Pod 缓存：第二轮不再打 GET /v1/models。
+func TestModelIDIsCached(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	p := &Prober1{}
+
+	first := mustProbe(t, p, []*corev1.Pod{pod}, spec, nil)
+	second := mustProbe(t, p, []*corev1.Pod{pod}, spec, first.States)
+
+	if got, want := f.modelHitsCount(), 1; got != want {
+		t.Fatalf("model id 必须按 Pod 缓存，GET /v1/models 次数 = %d, want %d", got, want)
+	}
+	if !onlyResult(t, second).Ready {
+		t.Fatal("second round must stay ready")
+	}
+}
+
+// 冷启动第一个 Pod 就没探测通过时，不能因为容器 Running 就写成可服务。
+func TestColdStartFailureIsNotReady(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setStatus(http.StatusInternalServerError)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+	res := onlyResult(t, got)
+
+	if res.Ready {
+		t.Fatal("a pod that never probed successfully must not be ready")
+	}
+	st := got.States["rel-1/0"]
+	if st.ProbeFailStreak != 1 {
+		t.Fatalf("probeFailStreak = %d, want 1", st.ProbeFailStreak)
+	}
+	if st.ProbeDegradeStreak != 0 {
+		t.Fatalf("5xx 只加失败计数，不加降级计数，got %d", st.ProbeDegradeStreak)
+	}
+	if st.EverSucceeded {
+		t.Fatal("5xx 不是成功，everSucceeded 不能置 true")
+	}
+}
+
+// 连续三次失败才判未就绪（详细设计 8.2、5.2）。
+// 前两次失败保留上一轮的可用结论，第三次翻成未就绪：这就是 probeFailStreak 存在的意义，
+// 一次网络抖动不应该让 gate 立刻翻掉。
+func TestThreeConsecutiveFailuresMarkNotReady(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setStatus(http.StatusInternalServerError)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": readyState("uid-1")}
+	p := &Prober1{}
+
+	for round := 1; round <= 3; round++ {
+		got := mustProbe(t, p, []*corev1.Pod{pod}, spec, state)
+		state = got.States
+		res := onlyResult(t, got)
+
+		if round < 3 && !res.Ready {
+			t.Fatalf("第 %d 次失败还不该判未就绪（连续 3 次才标），reason=%q", round, res.Reason)
+		}
+		if round == 3 && res.Ready {
+			t.Fatal("连续 3 次失败必须判未就绪")
+		}
+	}
+
+	st := state["rel-1/0"]
+	if st.ProbeFailStreak != 3 {
+		t.Fatalf("probeFailStreak = %d, want 3", st.ProbeFailStreak)
+	}
+	if st.ProbeDegradeStreak != 0 {
+		t.Fatalf("5xx 不该加降级计数，got %d", st.ProbeDegradeStreak)
+	}
+}
+
+// ---- 降级 ----
+
+// 传输层失败（连接被拒）满 10 次才降级，降级后改用容器就绪判定（详细设计 5.2）。
+func TestTransportFailureDegradesAfterTen(t *testing.T) {
+	addr := closedTCPAddr(t)
+	spec := testSpec(int32(addr.Port))
+	pod := newPod("uid-1", "rel-1", 0, addr.IP.String(), int32(addr.Port))
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": readyState("uid-1")}
+	// 模型 id 已缓存，每轮直接打探测请求，走连接被拒。
+	p := &Prober1{}
+
+	for round := 1; round <= 9; round++ {
+		got := mustProbe(t, p, []*corev1.Pod{pod}, spec, state)
+		state = got.States
+		if got.States["rel-1/0"].Degraded {
+			t.Fatalf("第 %d 次传输层失败就降级了，必须满 10 次", round)
+		}
+		// 连续失败满 3 次才判未就绪；前两次保留上一轮的可用结论。
+		if round >= 3 && onlyResult(t, got).Ready {
+			t.Fatalf("第 %d 次失败时已经满 3 次，必须判未就绪", round)
+		}
+	}
+
+	got := mustProbe(t, p, []*corev1.Pod{pod}, spec, state)
+	st := got.States["rel-1/0"]
+	res := onlyResult(t, got)
+
+	if !st.Degraded {
+		t.Fatalf("连续 10 次传输层失败必须降级，state=%+v", st)
+	}
+	if st.ProbeDegradeStreak < 10 {
+		t.Fatalf("probeDegradeStreak = %d, want >= 10", st.ProbeDegradeStreak)
+	}
+	if !res.Degraded {
+		t.Fatal("降级那一轮 ProbeResult.Degraded 必须置 true")
+	}
+	if !strings.Contains(res.Reason, "降级") {
+		t.Fatalf("降级原因要写清楚，got %q", res.Reason)
+	}
+	// 降级后改按容器就绪判定，容器是 Ready 的，所以这轮判可用。
+	if !res.Ready {
+		t.Fatalf("降级后容器 Ready 应判可服务，reason=%q", res.Reason)
+	}
+}
+
+// 从没成功过的位置不降级：冷启动、配置错继续按未就绪判（详细设计 5.2）。
+func TestTransportFailureWithoutEverSucceededNeverDegrades(t *testing.T) {
+	addr := closedTCPAddr(t)
+	spec := testSpec(int32(addr.Port))
+	pod := newPod("uid-1", "rel-1", 0, addr.IP.String(), int32(addr.Port))
+	p := &Prober1{}
+	var state map[string]v1alpha1.ProbeState
+
+	for round := 1; round <= 12; round++ {
+		got := mustProbe(t, p, []*corev1.Pod{pod}, spec, state)
+		state = got.States
+		if got.States["rel-1/0"].Degraded {
+			t.Fatalf("everSucceeded 为 false 的位置不该降级，第 %d 轮就降级了", round)
+		}
+		if onlyResult(t, got).Ready {
+			t.Fatalf("第 %d 轮不该判可服务", round)
+		}
+	}
+
+	if st := state["rel-1/0"]; st.ProbeDegradeStreak < 12 {
+		t.Fatalf("降级计数仍要照常累加，got %d", st.ProbeDegradeStreak)
+	}
+}
+
+// 降级后连续成功 3 次才恢复；不能一次成功就清掉 degraded（详细设计 5.2）。
+func TestDegradedRecoversAfterThreeSuccesses(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	st := readyState("uid-1")
+	st.Degraded = true
+	st.ProbeDegradeStreak = 10
+	st.ProbeFailStreak = 3
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+	p := &Prober1{}
+
+	for round := 1; round <= 3; round++ {
+		got := mustProbe(t, p, []*corev1.Pod{pod}, spec, state)
+		state = got.States
+		cur := state["rel-1/0"]
+		res := onlyResult(t, got)
+
+		if !res.Ready {
+			t.Fatalf("第 %d 次成功必须判可服务", round)
+		}
+		if round < 3 {
+			if !cur.Degraded {
+				t.Fatalf("第 %d 次成功就退出降级了，必须连续 3 次", round)
+			}
+			if int(cur.ProbeRecoverStreak) != round {
+				t.Fatalf("probeRecoverStreak = %d, want %d", cur.ProbeRecoverStreak, round)
+			}
+		}
+	}
+
+	cur := state["rel-1/0"]
+	if cur.Degraded {
+		t.Fatal("连续 3 次成功必须清 degraded")
+	}
+	if cur.ProbeRecoverStreak != 0 || cur.ProbeDegradeStreak != 0 {
+		t.Fatalf("恢复后 recover/degrade 计数都要清零，got %+v", cur)
+	}
+	if onlyResult(t, mustProbe(t, p, []*corev1.Pod{pod}, spec, state)).Degraded {
+		t.Fatal("恢复后不能还报 degraded")
+	}
+}
+
+// 未降级时探测成功要把降级计数清零（两个计数器独立，详细设计 5.2）。
+func TestSuccessClearsStreaks(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	st := readyState("uid-1")
+	st.ProbeFailStreak = 2
+	st.ProbeDegradeStreak = 5
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	if st := got.States["rel-1/0"]; st.ProbeFailStreak != 0 || st.ProbeDegradeStreak != 0 {
+		t.Fatalf("成功后两个计数都要清零，got %+v", st)
+	}
+}
+
+// ---- 加载窗口 ----
+
+// 加载窗口内跳过探测，两个计数都不动（详细设计 5.2）。
+// 加载期端口行为随启动路径不同，照常探会攒失败。
+func TestLoadWindowSkipsProbe(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	spec.LoadTimeoutSeconds = 1200
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	pod.Status.StartTime = &metav1.Time{Time: time.Now().Add(-5 * time.Second)}
+	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: time.Now().Add(-5 * time.Second)}
+
+	st := readyState("uid-1")
+	st.ProbeFailStreak = 2
+	st.ProbeDegradeStreak = 3
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	res := onlyResult(t, got)
+	cur := got.States["rel-1/0"]
+
+	if cur.ProbeFailStreak != 2 || cur.ProbeDegradeStreak != 3 {
+		t.Fatalf("加载窗口内两个计数都不能动，got fail=%d degrade=%d",
+			cur.ProbeFailStreak, cur.ProbeDegradeStreak)
+	}
+	if f.modelHitsCount() != 0 || f.probeHitsCount() != 0 {
+		t.Fatalf("加载窗口内不该发任何请求，models=%d probes=%d", f.modelHitsCount(), f.probeHitsCount())
+	}
+	if !strings.Contains(res.Reason, "加载窗口") {
+		t.Fatalf("reason = %q, want mention 加载窗口", res.Reason)
+	}
+	if !res.Ready {
+		t.Fatal("已经探测成功过的位置在加载窗口内应保留可用结论（避免控制器重启把 gate 翻掉）")
+	}
+	if cur.RestartSnapshot == nil || cur.RestartSnapshot.SeenAt == nil {
+		t.Fatal("加载窗口内仍要更新 restartSnapshot（详细设计 5.4）")
+	}
+}
+
+// 冷启动 Pod 还在加载窗口内时既不该探测，也不该判可服务。
+func TestLoadWindowColdPodNotReady(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	spec.LoadTimeoutSeconds = 1200
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	pod.Status.StartTime = &metav1.Time{Time: time.Now()}
+	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: time.Now()}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+	res := onlyResult(t, got)
+
+	if res.Ready {
+		t.Fatal("从没成功过、还在加载窗口内的位置不能判可服务")
+	}
+	cur := got.States["rel-1/0"]
+	if cur.ProbeFailStreak != 0 || cur.ProbeDegradeStreak != 0 {
+		t.Fatalf("加载窗口内两个计数都不能动，got %+v", cur)
+	}
+	if f.probeHitsCount() != 0 {
+		t.Fatal("加载窗口内不该发探测请求")
+	}
+}
+
+// restartCount 涨了说明容器重启过，本次启动不再是加载窗口，要照常探测。
+func TestRestartCountIncreaseLeavesLoadWindow(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	spec.LoadTimeoutSeconds = 1200
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	pod.Status.ContainerStatuses[0].RestartCount = 1
+	pod.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.Time{Time: time.Now().Add(-5 * time.Second)}
+
+	st := readyState("uid-1")
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+
+	if f.probeHitsCount() == 0 {
+		t.Fatal("restartCount 涨了就不在加载窗口内，必须照常探测")
+	}
+	if !onlyResult(t, got).Ready {
+		t.Fatal("探测通过就应判可服务")
+	}
+}
+
+// ---- UID 变化 ----
+
+// Pod UID 变化时 probeState 全部字段一起重置（详细设计 5.2、6.1、12.2）。
+func TestUIDChangeResetsProbeState(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setStatus(http.StatusInternalServerError)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-new", "rel-1", 0, ip, port)
+
+	st := v1alpha1.ProbeState{
+		PodUID:             "uid-old",
+		ModelID:            "stale-model",
+		ProbeFailStreak:    2,
+		ProbeDegradeStreak: 9,
+		ProbeRecoverStreak: 2,
+		Degraded:           true,
+		EverSucceeded:      true,
+		RestartSnapshot:    &v1alpha1.RestartSnapshot{Count: 7, SeenAt: &metav1.Time{Time: time.Now()}},
+	}
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	cur := got.States["rel-1/0"]
+
+	if cur.PodUID != "uid-new" {
+		t.Fatalf("podUID = %q, want uid-new", cur.PodUID)
+	}
+	if cur.EverSucceeded || cur.Degraded || cur.ProbeRecoverStreak != 0 {
+		t.Fatalf("UID 变化要清掉 everSucceeded/degraded/recover，got %+v", cur)
+	}
+	if cur.ProbeFailStreak != 1 {
+		t.Fatalf("重置后本轮 5xx 应从 0 加到 1，got %d", cur.ProbeFailStreak)
+	}
+	if cur.ProbeDegradeStreak != 0 {
+		t.Fatalf("重置后降级计数应归零（5xx 不加），got %d", cur.ProbeDegradeStreak)
+	}
+	if cur.RestartSnapshot == nil || cur.RestartSnapshot.Count != 0 {
+		t.Fatalf("restartSnapshot 要跟着重置再按新 Pod 记录，got %+v", cur.RestartSnapshot)
+	}
+	if cur.ModelID != "test-model" {
+		t.Fatalf("modelID 要按新 Pod 重新取，got %q", cur.ModelID)
+	}
+	if f.modelHitsCount() != 1 {
+		t.Fatalf("UID 变化后必须重新 GET /v1/models，hits=%d", f.modelHitsCount())
+	}
+}
+
+// ---- TTFT 与各类失败 ----
+
+// TTFT 超阈值只加失败计数，不加降级计数（详细设计 5.2）。
+func TestSlowTTFTOnlyCountsFailure(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setDelay(150 * time.Millisecond)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	spec.ReadinessTTFTMillis = 50
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	p := &Prober1{}
+	var state map[string]v1alpha1.ProbeState
+
+	for round := 1; round <= 2; round++ {
+		got := mustProbe(t, p, []*corev1.Pod{pod}, spec, state)
+		state = got.States
+		res := onlyResult(t, got)
+		cur := state["rel-1/0"]
+
+		if res.Ready {
+			t.Fatalf("第 %d 轮 TTFT 超阈值不该判可服务", round)
+		}
+		if cur.ProbeFailStreak != int32(round) {
+			t.Fatalf("probeFailStreak = %d, want %d", cur.ProbeFailStreak, round)
+		}
+		if cur.ProbeDegradeStreak != 0 {
+			t.Fatalf("TTFT 不达标只加失败计数，降级计数不能动，got %d", cur.ProbeDegradeStreak)
+		}
+		if res.TTFTMilli < 50 {
+			t.Fatalf("要报出实测 TTFT，got %dms", res.TTFTMilli)
+		}
+		if !strings.Contains(res.Reason, "TTFT") {
+			t.Fatalf("reason = %q, want mention TTFT", res.Reason)
+		}
+	}
+}
+
+// 响应超时只加失败计数，不算传输层失败（详细设计 5.2、7）。
+func TestResponseTimeoutOnlyCountsFailure(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setDelay(300 * time.Millisecond)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	// 用固定的小超时把用例压到亚秒级；生产值按 max(4s, 2×TTFT)。
+	p := &Prober1{Timeout: 80 * time.Millisecond}
+
+	got := mustProbe(t, p, []*corev1.Pod{pod}, spec, nil)
+	cur := got.States["rel-1/0"]
+
+	if cur.ProbeFailStreak != 1 {
+		t.Fatalf("超时要加失败计数，got %d", cur.ProbeFailStreak)
+	}
+	if cur.ProbeDegradeStreak != 0 {
+		t.Fatalf("响应超时不能加降级计数，got %d", cur.ProbeDegradeStreak)
+	}
+	if onlyResult(t, got).Ready {
+		t.Fatal("超时不能判可服务")
+	}
+	if !strings.Contains(onlyResult(t, got).Reason, "超时") {
+		t.Fatalf("reason = %q, want mention 超时", onlyResult(t, got).Reason)
+	}
+}
+
+// 5xx 只加失败计数，不加降级计数（连接是通的，服务自己出错）。
+func TestHTTP5xxOnlyCountsFailure(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setStatus(http.StatusServiceUnavailable)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	st := readyState("uid-1")
+	st.ProbeDegradeStreak = 4
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	cur := got.States["rel-1/0"]
+
+	if cur.ProbeFailStreak != 1 {
+		t.Fatalf("5xx 要加失败计数，got %d", cur.ProbeFailStreak)
+	}
+	if cur.ProbeDegradeStreak != 4 {
+		t.Fatalf("5xx 不能加降级计数，got %d", cur.ProbeDegradeStreak)
+	}
+}
+
+// 探测一要求 200 且有 token；空 choices 不算成功。
+func TestProbeOneWithoutTokenFails(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setEmptyToken(true)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+	res := onlyResult(t, got)
+
+	if res.Ready {
+		t.Fatal("200 但没有 token 不能判可服务")
+	}
+	cur := got.States["rel-1/0"]
+	if cur.ProbeFailStreak != 1 || cur.ProbeDegradeStreak != 0 {
+		t.Fatalf("缺 token 只加失败计数，got %+v", cur)
+	}
+	if !strings.Contains(res.Reason, "token") {
+		t.Fatalf("reason = %q, want mention token", res.Reason)
+	}
+}
+
+// GET /v1/models 取不到 id 时本轮判未就绪（详细设计 5.2）。
+func TestMissingModelIDFailsRound(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setEmptyModels(true)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+	res := onlyResult(t, got)
+
+	if res.Ready {
+		t.Fatal("取不到模型 id 必须判未就绪")
+	}
+	cur := got.States["rel-1/0"]
+	if cur.ProbeFailStreak != 1 || cur.ProbeDegradeStreak != 0 {
+		t.Fatalf("取不到模型 id 只加失败计数，got %+v", cur)
+	}
+	if cur.ModelID != "" {
+		t.Fatalf("没取到就不能写 modelID，got %q", cur.ModelID)
+	}
+	if f.probeHitsCount() != 0 {
+		t.Fatal("拿不到模型 id 时不该发探测请求")
+	}
+	if !strings.Contains(res.Reason, "模型 id") {
+		t.Fatalf("reason = %q, want mention 模型 id", res.Reason)
+	}
+}
+
+// ---- PodIP 为空 ----
+
+// 未降级且 PodIP 为空：等下一轮，不动计数（详细设计 5.2）。
+func TestPodIPEmptyNotDegradedWaits(t *testing.T) {
+	f := newFakeVLLM(t)
+	_, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, "", port)
+
+	st := readyState("uid-1")
+	st.ProbeFailStreak = 1
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	res := onlyResult(t, got)
+	cur := got.States["rel-1/0"]
+
+	if res.Ready {
+		t.Fatal("PodIP 为空的 Pod 不能判可服务")
+	}
+	if cur.ProbeFailStreak != 1 || cur.ProbeDegradeStreak != 0 {
+		t.Fatalf("等下一轮时计数不能动，got %+v", cur)
+	}
+	if f.probeHitsCount() != 0 || f.modelHitsCount() != 0 {
+		t.Fatal("PodIP 为空时不该发请求")
+	}
+	if !strings.Contains(res.Reason, "PodIP") {
+		t.Fatalf("reason = %q, want mention PodIP", res.Reason)
+	}
+}
+
+// 已降级的位置在 PodIP 为空时按容器就绪判定，且 everSucceeded 必须为 true（详细设计 5.2）。
+func TestPodIPEmptyDegradedUsesContainerReady(t *testing.T) {
+	f := newFakeVLLM(t)
+	_, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, "", port)
+
+	st := readyState("uid-1")
+	st.Degraded = true
+	st.ProbeDegradeStreak = 10
+	st.ProbeFailStreak = 4
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	res := onlyResult(t, got)
+
+	if !res.Ready {
+		t.Fatalf("降级中且容器 Ready，应判可服务，reason=%q", res.Reason)
+	}
+	if !res.Degraded {
+		t.Fatal("仍在降级中，ProbeResult.Degraded 要为 true")
+	}
+	cur := got.States["rel-1/0"]
+	if cur.ProbeFailStreak != 4 || cur.ProbeDegradeStreak != 10 {
+		t.Fatalf("容器就绪判定不改两个计数，got %+v", cur)
+	}
+}
+
+// 降级中容器没就绪：判未就绪。
+func TestPodIPEmptyDegradedContainerNotReady(t *testing.T) {
+	f := newFakeVLLM(t)
+	_, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, "", port)
+	pod.Status.ContainerStatuses[0].Ready = false
+
+	st := readyState("uid-1")
+	st.Degraded = true
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	if onlyResult(t, got).Ready {
+		t.Fatal("降级中容器没就绪不能判可服务")
+	}
+}
+
+// 降级判定必须带 everSucceeded：状态里 degraded 为 true 但没成功过也不能走容器就绪。
+func TestPodIPEmptyDegradedWithoutEverSucceededWaits(t *testing.T) {
+	f := newFakeVLLM(t)
+	_, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, "", port)
+
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": {
+		PodUID:  "uid-1",
+		ModelID: "test-model",
+		// Degraded 为 true 但 EverSucceeded 为 false：不满足详细设计 5.2 的降级前提。
+		Degraded: true,
+	}}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+	if onlyResult(t, got).Ready {
+		t.Fatal("everSucceeded 为 false 时不能按容器就绪判可服务")
+	}
+}
+
+// ---- 参与范围 ----
+
+// deletionTimestamp 非空的 Pod 不参与探测，也不算可用副本（详细设计 5.2）。
+func TestDeletionTimestampPodIsSkipped(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	now := metav1.Now()
+	pod.DeletionTimestamp = &now
+
+	st := readyState("uid-1")
+	state := map[string]v1alpha1.ProbeState{"rel-1/0": st}
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, state)
+
+	if len(got.Results) != 0 {
+		t.Fatalf("删除中的 Pod 不该有探测结论，got %+v", got.Results)
+	}
+	if got.States["rel-1/0"].ProbeFailStreak != 0 {
+		t.Fatal("删除中的 Pod 不该被改状态")
+	}
+	if f.probeHitsCount() != 0 {
+		t.Fatal("删除中的 Pod 不该发探测请求")
+	}
+}
+
+// 标签/命名解不出位置的 Pod 跳过：调用方按「删 Pod 按 stable 版本重建」处理。
+func TestUnmappablePodIsSkipped(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	pod.Labels = nil
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+
+	if len(got.Results) != 0 {
+		t.Fatalf("解不出位置的 Pod 应跳过，got %+v", got.Results)
+	}
+	if f.probeHitsCount() != 0 {
+		t.Fatal("解不出位置的 Pod 不该发探测请求")
+	}
+}
+
+// ---- 请求体与并发 ----
+
+// chat 路径的请求体按 OpenAI 兼容格式构造（详细设计 5.2）。
+func TestChatRequestShape(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+
+	small := smallestBody(t, f.bodies())
+	var req map[string]any
+	if err := json.Unmarshal(small, &req); err != nil {
+		t.Fatalf("request body is not JSON: %v", err)
+	}
+	if req["model"] != "test-model" {
+		t.Fatalf("model = %v, want test-model", req["model"])
+	}
+	if req["max_tokens"] != float64(1) {
+		t.Fatalf("max_tokens = %v, want 1", req["max_tokens"])
+	}
+	if req["temperature"] != float64(0) {
+		t.Fatalf("temperature = %v, want 0", req["temperature"])
+	}
+	if req["stream"] != false {
+		t.Fatalf("stream = %v, want false", req["stream"])
+	}
+	msgs, ok := req["messages"].([]any)
+	if !ok || len(msgs) == 0 {
+		t.Fatalf("chat 路径必须用 messages 格式，got %v", req["messages"])
+	}
+	msg := msgs[0].(map[string]any)
+	if msg["role"] != "user" {
+		t.Fatalf("role = %v, want user", msg["role"])
+	}
+	if s, _ := msg["content"].(string); s == "" {
+		t.Fatal("content 不能为空")
+	}
+	if _, hasPrompt := req["prompt"]; hasPrompt {
+		t.Fatal("chat 路径不该带 prompt 字段")
+	}
+}
+
+// completions 路径用 prompt 格式（详细设计 5.2）。
+func TestCompletionsRequestShape(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	spec.ReadinessPath = v1alpha1.ReadinessPathCompletions
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+
+	got := mustProbe(t, &Prober1{}, []*corev1.Pod{pod}, spec, nil)
+	if !onlyResult(t, got).Ready {
+		t.Fatalf("completions 路径也应能判可服务，reason=%q", onlyResult(t, got).Reason)
+	}
+
+	small := smallestBody(t, f.bodies())
+	var req map[string]any
+	if err := json.Unmarshal(small, &req); err != nil {
+		t.Fatalf("request body is not JSON: %v", err)
+	}
+	if s, _ := req["prompt"].(string); s == "" {
+		t.Fatalf("completions 路径必须用 prompt 格式，got %v", req)
+	}
+	if _, hasMessages := req["messages"]; hasMessages {
+		t.Fatal("completions 路径不该带 messages 字段")
+	}
+}
+
+// 探测二的文本每轮不同：最前面是 16 字节随机 nonce（详细设计 5.2）。
+func TestProbeTextChangesEveryRound(t *testing.T) {
+	f := newFakeVLLM(t)
+	ip, port := f.addr()
+	spec := testSpec(port)
+	pod := newPod("uid-1", "rel-1", 0, ip, port)
+	p := &Prober1{}
+
+	first := mustProbe(t, p, []*corev1.Pod{pod}, spec, nil)
+	mustProbe(t, p, []*corev1.Pod{pod}, spec, first.States)
+
+	var long [][]byte
+	for _, b := range f.bodies() {
+		if len(b) > 1024 {
+			long = append(long, b)
+		}
+	}
+	if len(long) != 2 {
+		t.Fatalf("want 2 long probe bodies (探测二), got %d", len(long))
+	}
+	if string(long[0]) == string(long[1]) {
+		t.Fatal("探测二每轮要取不同片段并带随机 nonce，两轮请求体不能一模一样")
+	}
+	var req struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(long[0], &req); err != nil || len(req.Messages) == 0 {
+		t.Fatalf("探测二请求体解析失败: %v", err)
+	}
+	firstWord := strings.Fields(req.Messages[0].Content)[0]
+	if len(firstWord) != 32 {
+		t.Fatalf("16 字节 nonce 的十六进制应是 32 个字符，got %q", firstWord)
+	}
+}
+
+// Pod 之间并发上限 4（详细设计 5.2、12.1）。
+func TestPodConcurrencyLimited(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setDelay(20 * time.Millisecond)
+	ip, port := f.addr()
+	spec := testSpec(port)
+
+	const n = 8
+	pods := make([]*corev1.Pod, 0, n)
+	for i := int32(0); i < n; i++ {
+		pods = append(pods, newPod(fmt.Sprintf("uid-%d", i), "rel-1", i, ip, port))
+	}
+
+	got := mustProbe(t, &Prober1{}, pods, spec, nil)
+
+	if len(got.Results) != n {
+		t.Fatalf("want %d results, got %d", n, len(got.Results))
+	}
+	if max := f.maxConcurrent(); max > v1alpha1.MaxProbeConcurrency {
+		t.Fatalf("Pod 间并发 = %d, 超过上限 %d", max, v1alpha1.MaxProbeConcurrency)
+	}
+}
+
+// 单次超时 = max(4s, 2×readinessTTFTMillis)（详细设计 5.2）。
+func TestProbeTimeoutFormula(t *testing.T) {
+	cases := []struct {
+		name string
+		ms   int32
+		want time.Duration
+	}{
+		{"阈值缺省按 2000 毫秒算", 0, 4 * time.Second},
+		{"2 倍阈值小于 4 秒时取 4 秒", 1000, 4 * time.Second},
+		{"2 倍阈值正好 4 秒", 2000, 4 * time.Second},
+		{"2 倍阈值大于 4 秒时取 2 倍", 3000, 6 * time.Second},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := probeTimeout(v1alpha1.ModelRolloutSpec{ReadinessTTFTMillis: tc.ms})
+			if got != tc.want {
+				t.Fatalf("probeTimeout(%dms) = %v, want %v", tc.ms, got, tc.want)
+			}
+		})
+	}
+
+	// 显式覆盖（测试和小超时场景用）。
+	p := &Prober1{Timeout: 123 * time.Millisecond}
+	if got := p.timeoutFor(v1alpha1.ModelRolloutSpec{ReadinessTTFTMillis: 9000}); got != 123*time.Millisecond {
+		t.Fatalf("explicit Timeout override ignored, got %v", got)
+	}
+}
+
+func smallestBody(t *testing.T, bodies [][]byte) []byte {
+	t.Helper()
+	if len(bodies) == 0 {
+		t.Fatal("no request body recorded")
+	}
+	small := bodies[0]
+	for _, b := range bodies[1:] {
+		if len(b) < len(small) {
+			small = b
+		}
+	}
+	return small
+}

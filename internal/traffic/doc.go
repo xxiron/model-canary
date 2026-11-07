@@ -24,4 +24,13 @@ limitations under the License.
 // 断言用 EndpointSlice 里 IPv4 且 ready 的 endpoint 数，等于 canary 的 ready 副本数。
 // 数字型 targetPort 与实际监听端口不一致时 EndpointSlice 仍会生成条目，这条断言抓不到，
 // 靠 internal/probe 的探测兜（详细设计 4.3）。
+//
+// WaitPropagation 的返回值契约：没等够时返回 *PropagationPendingError，
+// 它不是失败。调用方用 errors.As 取出来，把 pending.RequeueAfter() 填进 RequeueAfter
+// 后正常返回；status.selectorSwitchedAt 还没写进去时 SwitchedAt 为零值、Remaining 是整段 delay，
+// 这一轮按「重新计一轮」处理。等够了返回 nil。
+//
+// Service 与 CR 同名，ports 用数字型 targetPort 指向 servicePort（详细设计 4.2、4.3）。
+// 本包只写 Service，不写 status：serviceSelector 和 selectorSwitchedAt 由调用方
+// 拿本包的返回值经 StatusStore 落盘（详细设计 6.3、12.7）。
 package traffic

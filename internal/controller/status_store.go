@@ -18,7 +18,10 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -41,23 +44,63 @@ type StatusStore struct {
 	Client client.Client
 }
 
-// Get 读当前对象。
+// Get 读当前对象。NotFound 原样返回，调用方用 client.IgnoreNotFound 处理。
 func (s *StatusStore) Get(ctx context.Context, key types.NamespacedName) (*v1alpha1.ModelRollout, error) {
-	return nil, ErrNotImplemented
+	cr := &v1alpha1.ModelRollout{}
+	if err := s.Client.Get(ctx, key, cr); err != nil {
+		return nil, err
+	}
+	return cr, nil
 }
 
-// Patch 按字段级 patch 写 status。patch 由调用方构造（json merge 或 server-side apply），
-// 这里只负责带 resourceVersion 和 409 处理。
+// Patch 按字段级 patch 写 status。
 //
-// TODO(coding): 实现 Get + Patch 的乐观重试。
-func (s *StatusStore) Patch(_ context.Context, _ types.NamespacedName, _ map[string]any) error {
-	return ErrNotImplemented
+// 用 client.MergeFrom 生成 patch 而不是整对象 Update：merge patch 只带被改的字段，
+// 同一轮里另外算出来的采样进度和计数器不会被覆盖掉（详细设计 6.3）。
+//
+// mutate 是对 status 的修改函数，在本函数内部对刚读到的对象生效，
+// 这样每次 409 重试都能基于最新的 resourceVersion 和最新的 status 重算，
+// 而不是把一个基于旧 status 算出的 patch 硬推上去。
+func (s *StatusStore) Patch(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.ModelRolloutStatus)) error {
+	const maxAttempts = 5
+
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		cr := &v1alpha1.ModelRollout{}
+		if err := s.Client.Get(ctx, key, cr); err != nil {
+			return fmt.Errorf("StatusStore.Patch: get: %w", err)
+		}
+
+		base := cr.DeepCopy()
+		mutate(&cr.Status)
+
+		if err := s.Client.Status().Patch(ctx, cr, client.MergeFrom(base)); err != nil {
+			if errors.IsConflict(err) {
+				// 409：以最新对象重读重算，不靠比较时间戳仲裁（详细设计 6.3）。
+				lastErr = err
+				continue
+			}
+			return fmt.Errorf("StatusStore.Patch: patch status: %w", err)
+		}
+		return nil
+	}
+	return fmt.Errorf("StatusStore.Patch: conflict after %d attempts: %w", maxAttempts, lastErr)
 }
 
-// AppendHistory 往 revisionHistory 追加一条，超过 5 条丢最早。
-// 注意 Promoted 记的是**本次发布那个版本**的指纹，不是当时 spec 的指纹（详细设计 4.1 末段）。
+// AppendHistory 往 revisionHistory 追加一条，超过 5 条丢最早（详细设计 12.7）。
 //
-// TODO(coding): 实现追加与裁剪。
-func (s *StatusStore) AppendHistory(_ context.Context, _ types.NamespacedName, _ v1alpha1.RevisionRecord) error {
-	return ErrNotImplemented
+// 注意 Promoted 记的是**本次发布那个版本**的指纹，不是当时 spec 的指纹（详细设计 4.1 末段）：
+// 发布后期用户可以再提交一次 spec，被 reject 挡在门外；记当前 spec 会让新意图被静默吞掉。
+// 这一点由调用方保证，这里只负责追加和裁剪。
+func (s *StatusStore) AppendHistory(ctx context.Context, key types.NamespacedName, record v1alpha1.RevisionRecord) error {
+	return s.Patch(ctx, key, func(st *v1alpha1.ModelRolloutStatus) {
+		if record.FinishedAt == nil {
+			now := metav1.Now()
+			record.FinishedAt = &now
+		}
+		st.RevisionHistory = append(st.RevisionHistory, record)
+		if over := len(st.RevisionHistory) - v1alpha1.MaxRevisionHistory; over > 0 {
+			st.RevisionHistory = st.RevisionHistory[over:]
+		}
+	})
 }

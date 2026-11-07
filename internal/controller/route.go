@@ -81,7 +81,7 @@ func (r *Reconciler) Route(ctx context.Context, cr *v1alpha1.ModelRollout) (Path
 }
 
 // routeIdle 实现 4.1 路由图里 F/H/J 那一片。
-func (r *Reconciler) routeIdle(_ context.Context, cr *v1alpha1.ModelRollout) (Path, error) {
+func (r *Reconciler) routeIdle(ctx context.Context, cr *v1alpha1.ModelRollout) (Path, error) {
 	st := cr.Status
 
 	// 首次创建：还没有任何基准。
@@ -112,7 +112,7 @@ func (r *Reconciler) routeIdle(_ context.Context, cr *v1alpha1.ModelRollout) (Pa
 
 	// J：retry 变了吗？变了先清 lastFailedFingerprint（用户的强制重试信号）。
 	if retryChanged {
-		r.clearLastFailedFingerprint(cr)
+		r.clearLastFailedFingerprint(ctx, cr)
 	} else {
 		// J1：指纹命中失败版本 -> 只发 Event，跑稳态六件事，不动作。
 		if st.LastFailedFingerprint != "" && st.LastFailedFingerprint == fingerprint {
@@ -245,11 +245,17 @@ func (r *Reconciler) selectorPointsToCanary(cr *v1alpha1.ModelRollout) bool {
 }
 
 // clearLastFailedFingerprint 在 retry 变化时清掉失败指纹（详细设计 4.1）。
-func (r *Reconciler) clearLastFailedFingerprint(cr *v1alpha1.ModelRollout) {
+//
+// 必须用调用方传下来的 ctx，不能用 context.Background()：后者丢掉取消信号和 trace，
+// 一旦 apiserver 卡住，这一轮 reconcile 就没有办法被打断。
+//
+// 返回值故意忽略：清指纹是「尽力而为」的辅助动作，清不掉不影响本轮路由结论——
+// 指纹仍然命中时 Route 会返回 RollbackBlocked，下一轮还会再试一次，不会误发布。
+func (r *Reconciler) clearLastFailedFingerprint(ctx context.Context, cr *v1alpha1.ModelRollout) {
 	if cr.Status.LastFailedFingerprint == "" {
 		return
 	}
-	_ = r.Status.Patch(context.Background(), client.ObjectKeyFromObject(cr),
+	_ = r.Status.Patch(ctx, client.ObjectKeyFromObject(cr),
 		func(st *v1alpha1.ModelRolloutStatus) {
 			st.LastFailedFingerprint = ""
 			st.RetryCount = 0

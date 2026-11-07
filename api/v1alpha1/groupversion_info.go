@@ -34,8 +34,13 @@ var (
 	GroupVersion = SchemeGroupVersion
 
 	// SchemeBuilder is used to add go types to the GroupVersionKind scheme.
+	//
+	// 注意顺序：先注册 groupversion 元信息，再注册本 group 的具体类型。
+	// 两件事都要做——只管前者的话 AddToScheme 跑完 scheme 里仍然
+	// "no kind is registered for the type v1alpha1.ModelRollout"。
 	SchemeBuilder = runtime.NewSchemeBuilder(func(scheme *runtime.Scheme) error {
 		metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
+		scheme.AddKnownTypes(SchemeGroupVersion, &ModelRollout{}, &ModelRolloutList{})
 		return nil
 	})
 

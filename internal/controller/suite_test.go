@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -72,11 +73,11 @@ var _ = BeforeSuite(func() {
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{"../../config/crd/bases"},
+		CRDDirectoryPaths:     []string{filepath.Join(repoRoot(), "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 	}
 
-	if dir := getFirstFoundEnvTestBinaryDir(); dir != "" {
+	if dir := findEnvTestBinaryDir(); dir != "" {
 		testEnv.BinaryAssetsDirectory = dir
 	}
 
@@ -161,7 +162,4 @@ func NovFixedClock() time.Time {
 	return time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
 }
 
-// getFirstFoundEnvTestBinaryDir 找 bin/k8s/<version> 下的 etcd/kube-apiserver/kubectl。
-func getFirstFoundEnvTestBinaryDir() string {
-	return findEnvTestBinaryDir("../../bin/k8s")
-}
+

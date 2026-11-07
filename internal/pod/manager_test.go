@@ -586,6 +586,29 @@ func TestPatchPodConditionOnlyTouchesProbeGate(t *testing.T) {
 	}
 }
 
+// 探测期间位置换了新 Pod：旧 Pod 的结论不能写到新对象上（5.2 的 UID 变化语义）。
+func TestPatchPodConditionSkipsIfPodWasReplaced(t *testing.T) {
+	oldPod := testPod("rel", 0, testNow, gateCond(corev1.ConditionFalse, "ProbeFailed"))
+	oldPod.UID = types.UID("uid-old")
+
+	// apiserver 里这个名字已经属于一个新 Pod。
+	replacement := testPod("rel", 0, testNow, gateCond(corev1.ConditionFalse, "ProbeFailed"))
+	replacement.UID = types.UID("uid-new")
+
+	m, c := newManagerForTest(t, replacement)
+	if err := m.PatchPodCondition(context.Background(), oldPod, corev1.ConditionTrue, "ProbePassed"); err != nil {
+		t.Fatalf("PatchPodCondition: %v", err)
+	}
+
+	fresh := mustGetPod(t, c, "rel", 0)
+	if fresh.UID != types.UID("uid-new") {
+		t.Fatalf("测试前提不成立，UID=%q", fresh.UID)
+	}
+	if probeGatePassed(fresh) {
+		t.Error("旧 Pod 的探测结论被写到了新 Pod 上")
+	}
+}
+
 // Pod 上还没有 gate condition 时（kubelet 可能还没补），追加一条，不动已有的。
 func TestPatchPodConditionAppendsProbeGate(t *testing.T) {
 	p := testPod("rel", 0, testNow, corev1.PodCondition{

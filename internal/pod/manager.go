@@ -99,9 +99,10 @@ func (m *Manager) now() time.Time {
 //
 // 实现要点（详细设计 4.2 / 4.3 / 4.8 / 4.9）：
 //   - 先按 release 列出已有副本，删除中的不算占用数；
-//   - placements 是容量计算给出的逐副本分配（5.1），只建还没有名字对象的那些位置；
+//   - placements 是容量计算给出的逐副本分配（5.1）；序号与已有副本重叠时（5.1 的
+//     assignments 从 0 编号）只把分配挪到空序号，不重建已有位置；
 //   - 建之前一律按名字 Get：apiserver 里对象还在、只是状态 Unknown 时不能再建一个；
-//   - n 是目标 release 的总副本数，不是本次要建的数量。
+//   - n 是目标 release 的总副本数，不是本次要建的数量；
 //   - placements 不足以补满 n 时停手，剩下的由调用方下一轮按新的容量结论补，不能绕过预检硬建。
 func (m *Manager) EnsureReplicas(ctx context.Context, rev v1alpha1.ModelRevision, template corev1.PodTemplateSpec, n int32, placements []Placement) error {
 	if n <= 0 {
@@ -122,11 +123,15 @@ func (m *Manager) EnsureReplicas(ctx context.Context, rev v1alpha1.ModelRevision
 		return fmt.Errorf("pod: 列 release %s 的已有副本: %w", rev.Release, err)
 	}
 	occupied := make(map[int32]struct{}, len(existing.Items))
+	// 按 release 列出来的都算已有副本，即使名字被改坏、SlotOf 解不出序号：
+	// 少算一个会多建一个，多占一份显存。解不出的位置交给 4.1 的标签修复。
+	existingCount := 0
 	for i := range existing.Items {
 		p := &existing.Items[i]
 		if p.DeletionTimestamp != nil {
 			continue
 		}
+		existingCount++
 		slot, ok := SlotOf(p)
 		if !ok {
 			continue
@@ -134,7 +139,7 @@ func (m *Manager) EnsureReplicas(ctx context.Context, rev v1alpha1.ModelRevision
 		occupied[slot.Index] = struct{}{}
 	}
 
-	need := int(n) - len(occupied)
+	need := int(n) - existingCount
 	if need <= 0 {
 		return nil
 	}
@@ -373,6 +378,11 @@ func (m *Manager) PatchPodCondition(ctx context.Context, pod *corev1.Pod, status
 		latest := &corev1.Pod{}
 		if err := m.Client.Get(ctx, key, latest); err != nil {
 			return fmt.Errorf("pod: 写 gate 前读 %s: %w", key.Name, err)
+		}
+		if pod.UID != "" && latest.UID != pod.UID {
+			// 位置上的 Pod 已经被换掉了（重建/驱逐）：这一轮结论属于旧 Pod，
+			// 写到新对象上会把一个还没探测过的新 Pod 误判成可服务（5.2、12.2）。
+			return nil
 		}
 
 		idx := -1

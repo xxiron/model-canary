@@ -22,3 +22,6 @@ import "encoding/json"
 func jsonMarshal(v any) ([]byte, error) {
 	return json.Marshal(v)
 }
+
+// int32Ptr 返回 int32 的指针，给 *int32 字段赋值用（WarmupCount 等）。
+func int32Ptr(v int32) *int32 { return &v }

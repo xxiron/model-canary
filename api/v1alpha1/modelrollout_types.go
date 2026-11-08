@@ -163,11 +163,16 @@ type ModelRolloutSpec struct {
 	// +optional
 	AutoRollback bool `json:"autoRollback,omitempty"`
 
-	// WarmupCount 是每个 Pod 预热发几条。设为 0 时同时要求 warmupPrompts 置空（详细设计 8.3）。
+	// WarmupCount 是每个 Pod 预热发几条。设为 0 表示跳过预热（详细设计 8.3）。
+	//
+	// 用指针而不是 int32：设计明确允许「显式写 0 跳过预热」，而 int32 + omitempty
+	// 会把 0 当零值丢掉，apiserver 于是套用 CRD 默认值 20 —— 用户写 0 表达不出来。
+	// 指针的 nil 才是「没写」，此时 CRD 的 default=20 生效。
+	// 读的地方一律用 WarmupCountOrDefault()，不要直接解引用。
 	// +kubebuilder:default=20
 	// +kubebuilder:validation:Minimum=0
 	// +optional
-	WarmupCount int32 `json:"warmupCount,omitempty"`
+	WarmupCount *int32 `json:"warmupCount,omitempty"`
 
 	// WarmupPrompts 是预热用的固定请求体，留空时用内置的三条通用 prompt。
 	// +optional

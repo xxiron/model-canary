@@ -330,10 +330,18 @@ func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alp
 			spec.Analysis.Duration, modelrolloutv1alpha1.MinAnalysisDurationSeconds, modelrolloutv1alpha1.MinAnalysisDurationSeconds)
 	}
 
-	// 节点 J4：warmupPrompts 非空，或 warmupCount 为 0。两个字段必须一起看。
-	if len(spec.WarmupPrompts) == 0 && spec.WarmupCount != 0 {
-		return deny(name, "spec.warmupPrompts 为空但 spec.warmupCount=%d 不为 0。留空 warmupPrompts 时用内置的三条通用 prompt，显式置空又想跳过预热就得把 warmupCount 设成 0；请二选一：填 prompt，或把 spec.warmupCount 改成 0。",
-			spec.WarmupCount)
+	// 节点 J4：warmupPrompts 与 warmupCount 必须一起看（详细设计 8.3）。
+	//
+	// 三种组合：
+	//   - 没写 warmupPrompts（nil）+ count>0：用内置的三条通用 prompt，**合法**。
+	//     这是最常见的默认场景，不能拒。
+	//   - 显式写空列表 [] + count>0：用户明确要「没有 prompt 但发 20 条」，无意义，拒。
+	//   - 显式空列表 [] + count=0：跳过预热，合法。
+	//
+	// 所以判据必须区分 nil 与「非 nil 但长度为 0」。只看 len==0 会把默认场景也拒掉。
+	if spec.WarmupPrompts != nil && len(spec.WarmupPrompts) == 0 && spec.WarmupCountOrDefault() != 0 {
+		return deny(name, "spec.warmupPrompts 显式写成空列表，但 spec.warmupCount=%d 不为 0。留空（不写这个字段）会用内置的三条通用 prompt；真想跳过预热就把 warmupCount 设成 0，两个字段必须一起改。",
+			spec.WarmupCountOrDefault())
 	}
 
 	// 节点 J5：readinessPath 只能是这两个值（详细设计 2.2、8.3）。

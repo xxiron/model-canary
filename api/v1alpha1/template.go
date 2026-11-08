@@ -157,3 +157,19 @@ func soleDeclaredPort(t *corev1.PodTemplateSpec) (int32, bool) {
 	}
 	return port, port != 0
 }
+
+// WarmupCountOrDefault 返回预热条数，nil 时用默认值。
+//
+// 为什么需要它：WarmupCount 是 *int32，nil 表示「用户没写」（CRD default=20 生效），
+// 显式 0 表示「跳过预热」。两者语义不同，所有读取点都必须走这里。
+func (s *ModelRolloutSpec) WarmupCountOrDefault() int32 {
+	if s.WarmupCount == nil {
+		return DefaultWarmupCount
+	}
+	return *s.WarmupCount
+}
+
+// SkipsWarmup 返回用户是否显式要求跳过预热。
+func (s *ModelRolloutSpec) SkipsWarmup() bool {
+	return s.WarmupCount != nil && *s.WarmupCount == 0
+}

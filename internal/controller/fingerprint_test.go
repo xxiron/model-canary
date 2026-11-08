@@ -82,7 +82,7 @@ func TestSpecFingerprintIgnoresTuningFields(t *testing.T) {
 	b := specOf("sha256:aaa", "vllm:v1")
 	b.ProgressDeadlineSeconds = 1
 	b.Analysis.Duration = 90
-	b.WarmupCount = 0
+	b.WarmupCount = int32Ptr(0)
 	b.AutoRollback = false
 
 	fa, fb := mustFingerprint(t, a, b)

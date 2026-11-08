@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjx/model-rollout/api/v1alpha1"
 	"github.com/sjx/model-rollout/internal/clock"
+	"github.com/sjx/model-rollout/internal/pod"
 )
 
 // Route 是详细设计 4.1 的路由图。判定顺序是死的：
@@ -215,7 +216,18 @@ func routedCR() *v1alpha1.ModelRollout {
 		panic(err)
 	}
 	cr.Status.ObservedSpecHash = fp
-	cr.Status.StableTemplateHash, _ = stableFingerprint(cr.Spec.Revision, &tmpl)
+	// StableTemplateHash 的语义是 pod.TemplateContentHash(stableTemplate)，不是 spec 指纹：
+	// 两者原像不同（前者只看模板内容、摘掉受管标签；后者是 revision + 模板哈希再 sha256），
+	// 填错会让 stableRevisionOf 的 12.3 校验把一份没被改坏的 status 判成哈希对不上。
+	parsed, err := v1alpha1.PodTemplateSpecOf(&tmpl)
+	if err != nil || parsed == nil {
+		panic("routedCR: 解析 spec.template 失败")
+	}
+	th, err := pod.TemplateContentHash(parsed)
+	if err != nil {
+		panic(err)
+	}
+	cr.Status.StableTemplateHash = th
 	return cr
 }
 

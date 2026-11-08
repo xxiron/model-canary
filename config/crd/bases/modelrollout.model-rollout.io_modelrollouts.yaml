@@ -169,8 +169,14 @@ spec:
                 minimum: 1
                 type: integer
               modelMemoryBytes:
-                description: ModelMemoryBytes 是单个副本在一张卡上的显存占用，必填，且更新时不可改（详细设计 8.3）。
+                description: |-
+                  ModelMemoryBytes 是单个副本在一张卡上的显存占用，必填，且更新时不可改（详细设计 8.3）。
+
+                  Minimum=1 是容量计算的兜底：这个值是容量算法里所有除法的分母，
+                  为 0 会让 capacity.Plan 除零 panic，而 manager 是单进程，会让所有 CR 一起停摆。
+                  webhook 会拒 0，但 webhook 可以被关掉（ENABLE_WEBHOOKS=false），所以 schema 也要挡。
                 format: int64
+                minimum: 1
                 type: integer
               notReadyTimeoutSeconds:
                 default: 300
@@ -263,8 +269,13 @@ spec:
                 type: integer
               warmupCount:
                 default: 20
-                description: WarmupCount 是每个 Pod 预热发几条。设为 0 时同时要求 warmupPrompts 置空（详细设计
-                  8.3）。
+                description: |-
+                  WarmupCount 是每个 Pod 预热发几条。设为 0 表示跳过预热（详细设计 8.3）。
+
+                  用指针而不是 int32：设计明确允许「显式写 0 跳过预热」，而 int32 + omitempty
+                  会把 0 当零值丢掉，apiserver 于是套用 CRD 默认值 20 —— 用户写 0 表达不出来。
+                  指针的 nil 才是「没写」，此时 CRD 的 default=20 生效。
+                  读的地方一律用 WarmupCountOrDefault()，不要直接解引用。
                 format: int32
                 minimum: 0
                 type: integer

@@ -24,6 +24,8 @@ jobs:
           go-version-file: go.mod
 
       - name: Running Tests
+        # -race 是硬要求（CR 第 2 轮 #21）：之前从没在任何一个环境跑过竞态检测，
+        # 唯一的并发用例也没有断言。这里显式传进去，不依赖 make 的默认值。
         run: |
           go mod tidy
-          make test
+          make test RACE=-race

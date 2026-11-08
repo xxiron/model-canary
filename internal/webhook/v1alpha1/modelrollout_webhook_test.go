@@ -111,7 +111,7 @@ func validRollout(t *testing.T) *modelrolloutv1alpha1.ModelRollout {
 			ReadinessTTFTMillis:      2000,
 			TrafficShiftDelaySeconds: 10,
 			AutoRollback:             true,
-			WarmupCount:              20,
+			WarmupCount:              int32Ptr(20),
 			WarmupPrompts:            []string{"Say hello."},
 			FailedTTLSeconds:         3600,
 			Analysis:                 modelrolloutv1alpha1.AnalysisSpec{Duration: 300, FailureThreshold: 3},
@@ -820,26 +820,38 @@ func TestValidateCreate(t *testing.T) {
 			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Duration = 90 },
 		},
 
-		// ---- 节点 J4：warmupPrompts 非空，或 warmupCount 为 0 ----
+		// ---- 节点 J4：warmupPrompts 与 warmupCount 必须一起看 ----
+		//
+		// 注意三者的区别（详细设计 8.3）：
+		//   nil（没写）      -> 用内置的三条通用 prompt，合法
+		//   []string{}（空） -> 用户明确要「没有 prompt」，配 count>0 无意义，拒
 		{
-			name: "warmupPrompts 为空且 warmupCount 大于 0 时拒绝",
+			name: "warmupPrompts 显式空列表且 warmupCount 大于 0 时拒绝",
 			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.WarmupPrompts = nil
-				obj.Spec.WarmupCount = 20
+				// 必须用非 nil 的空列表：nil 表示「没写」，会用内置 prompt，是合法的默认场景。
+				obj.Spec.WarmupPrompts = []string{}
+				obj.Spec.WarmupCount = int32Ptr(20)
 			},
 			want: []string{"spec.warmupPrompts", "warmupCount", "0"},
 		},
 		{
-			name: "warmupPrompts 为空但 warmupCount 为 0 时放行",
+			name: "warmupPrompts 没写（nil）时用内置 prompt，必须放行",
 			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
 				obj.Spec.WarmupPrompts = nil
-				obj.Spec.WarmupCount = 0
+				obj.Spec.WarmupCount = int32Ptr(20)
+			},
+		},
+		{
+			name: "warmupPrompts 为空但 warmupCount 为 0 时放行",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.WarmupPrompts = []string{}
+				obj.Spec.WarmupCount = int32Ptr(0)
 			},
 		},
 		{
 			name: "warmupPrompts 非空且 warmupCount 为 0 时放行",
 			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.WarmupCount = 0
+				obj.Spec.WarmupCount = int32Ptr(0)
 			},
 		},
 
@@ -949,7 +961,8 @@ func TestValidateCreate(t *testing.T) {
 		{
 			name: "先报 warmupPrompts 再报 readinessPath",
 			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.WarmupPrompts = nil
+				// 显式空列表才会在 J4 被拒（nil 是合法的默认场景，会用内置 prompt）。
+				obj.Spec.WarmupPrompts = []string{}
 				obj.Spec.ReadinessPath = "/healthz"
 			},
 			want:    []string{"spec.warmupPrompts"},
@@ -1088,3 +1101,6 @@ func TestValidateDelete(t *testing.T) {
 		t.Fatalf("删除不该被拒绝: %v", err)
 	}
 }
+
+// int32Ptr 返回 int32 的指针，给 *int32 字段赋值用。
+func int32Ptr(v int32) *int32 { return &v }

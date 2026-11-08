@@ -22,6 +22,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -467,20 +468,31 @@ func TestMultipleLabelSeriesAreSummed(t *testing.T) {
 
 // TestConcurrentSampleIsRaceFree：Reconciler 可能并发调用 Sample，差分状态必须
 // 在锁内读改写。这个用例配合 -race 跑，验证并发采样不产生数据竞争。
+//
+// CR 第 2 轮 #21 指出原用例「起 8 个 goroutine、wg.Wait() 就结束」，没有任何断言：
+// -race 只能发现数据竞争，发现不了「并发把基线写坏」这类逻辑错误。这里补三条真断言：
+//  1. 并发采样之后基线里每个 Pod 恰好一份（条目数 == Pod 数，键是 Pod UID）；
+//  2. 每份基线等于**抓到的累计值本身**，不是被累加/翻倍的结果；
+//  3. 并发结束后累计值从 100 涨到 200，这个差分点必须采到：
+//     基线若被并发写坏（翻倍、丢失、串到别的 Pod 上），差分会变成 0 或负值，这个点就采不到。
 func TestConcurrentSampleIsRaceFree(t *testing.T) {
 	fm := newFakeMetrics()
-	p0 := testPod("p0", "10.0.0.1")
-	fm.set("10.0.0.1", ttftExposition(zeros()))
-
+	pods := []*corev1.Pod{testPod("p0", "10.0.0.1"), testPod("p1", "10.0.0.2")}
+	for _, p := range pods {
+		fm.set(p.Status.PodIP, ttftExposition(zeros()))
+	}
 	a := newTestAnalyzer(fm, time.Unix(1000, 0))
 	rules := []v1alpha1.MetricRule{{Name: ttftMetric, Unit: "ms", Threshold: 2500, QuantilePercent: 95}}
-	pods := []*corev1.Pod{p0}
 
+	// 先立基线：首个点没有前值可差，必须丢弃（5.3）。
 	if first := a.Sample(context.Background(), pods, rules); first.Collected {
 		t.Fatal("首个点必须丢弃")
 	}
 
-	fm.set("10.0.0.1", ttftExposition(fast(100)))
+	// 累计值前进 100 个观测，然后 8 个 goroutine 同时采样。
+	for _, p := range pods {
+		fm.set(p.Status.PodIP, ttftExposition(fast(100)))
+	}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -490,6 +502,69 @@ func TestConcurrentSampleIsRaceFree(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+
+	// 断言 1、2：基线每个 Pod 恰好一份，且内容等于刚刚抓到的累计值。
+	// 抓取放在锁外做（Sample 本身也是这个分工），比较时只在锁内复制一份 map，
+	// 断言在锁外做 —— 锁内调 t.Fatalf 之外的东西容易把「读基线」写成死锁。
+	scraped := make(map[string]*podSample, len(pods))
+	for _, p := range pods {
+		s, err := a.scrapePod(context.Background(), p)
+		if err != nil {
+			t.Fatalf("抓 %s 的 /metrics: %v", p.Name, err)
+		}
+		scraped[podKey(p)] = s
+	}
+
+	a.mu.Lock()
+	baseline := make(map[string]*podSample, len(a.prev))
+	for k, v := range a.prev {
+		baseline[k] = v
+	}
+	a.mu.Unlock()
+
+	if got := len(baseline); got != len(pods) {
+		t.Fatalf("并发采样后基线里有 %d 个条目，应为 %d（每个 Pod 恰好一份）: %v",
+			got, len(pods), keysOf(baseline))
+	}
+	base := histogramBase(ttftMetric)
+	for _, p := range pods {
+		key := podKey(p)
+		entry, ok := baseline[key]
+		if !ok {
+			t.Fatalf("基线里没有 Pod %s（键 %s）: %v", p.Name, key, keysOf(baseline))
+		}
+		want := scraped[key].histograms[base]
+		got := entry.histograms[base]
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Pod %s 的基线被并发写坏：得到 %v，应为抓到的累计值 %v", p.Name, got, want)
+		}
+	}
+
+	// 断言 3：落后一轮再多 100 个观测，这一个点必须采到。
+	for _, p := range pods {
+		fm.set(p.Status.PodIP, ttftExposition(fast(200)))
+	}
+	next := a.Sample(context.Background(), pods, rules)
+	if !next.Collected {
+		t.Fatalf("并发采样之后基线不可再用：累计值 100→200 的差分点采不到数据（%+v）", next)
+	}
+	if len(next.Values) != 1 || next.Values[0].Name != ttftMetric {
+		t.Fatalf("采样值不对: %+v", next.Values)
+	}
+	// 100 个观测全部落在 (1ms, 5ms] 这个桶里，P95 只能落在这段区间内。
+	if v := next.Values[0].Value; v <= 0 || v > 5 {
+		t.Fatalf("P95 = %dms，100 个观测都在 (1ms, 5ms] 桶里，结果必须落在这段区间", v)
+	}
+}
+
+// keysOf 把基线的键排一下序，失败信息里用。
+func keysOf(prev map[string]*podSample) []string {
+	out := make([]string, 0, len(prev))
+	for k := range prev {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // TestMetricsUsesServicePort：拉 /metrics 的端口必须是 CR 的 spec.servicePort。

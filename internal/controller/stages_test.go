@@ -428,7 +428,7 @@ func TestFinalizeDeletesCanaryAndRemovesFinalizer(t *testing.T) {
 func TestFirstDeployFullFlow(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
 	cr.Spec.Replicas = 1
-	cr.Spec.WarmupCount = 1
+	cr.Spec.WarmupCount = int32Ptr(1)
 	cr.Spec.WarmupPrompts = []string{"hi"}
 	cr.Status.Phase = v1alpha1.PhaseIdle
 
@@ -661,7 +661,11 @@ func TestScaleOutReadinessTimeoutGoesRollingBack(t *testing.T) {
 	if !f.hasEvent(v1alpha1.ReasonTimeout) && !f.hasEvent(v1alpha1.ReasonReadinessTimeout) {
 		t.Fatalf("缺超时 Event: %v", f.events())
 	}
-	_ = canary
+	// canary 的 Pod 必须真的建出来了：超时判的是「建出来了但一直不就绪」，
+	// 建不出来属于另一类故障（容量 / 准入），不能靠超时来兜。
+	if n := len(f.podsOf(canary)); n != 1 {
+		t.Fatalf("canary Pod 有 %d 个，应为 1", n)
+	}
 }
 
 // ---- 5. 观察期 ----
@@ -740,7 +744,7 @@ func TestAnalysisDiscardsFirstUncollectedSample(t *testing.T) {
 func TestSteadyStateRebuildsZombiePod(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
 	cr.Spec.Replicas = 1
-	cr.Spec.WarmupCount = 0
+	cr.Spec.WarmupCount = int32Ptr(0)
 	stable := makeStable(t, cr, cr.Spec.Revision)
 	cr.Status.Phase = v1alpha1.PhaseIdle
 
@@ -772,7 +776,7 @@ func TestSteadyStateRebuildsZombiePod(t *testing.T) {
 func TestScalingUsesStableRevision(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
 	cr.Spec.Replicas = 2
-	cr.Spec.WarmupCount = 0
+	cr.Spec.WarmupCount = int32Ptr(0)
 	stableRevision := "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	stable := makeStable(t, cr, stableRevision)
 	// 先按 stable 版本造出已有副本，再把 spec.revision 改成另一版本（还没发布）。
@@ -806,7 +810,7 @@ func TestScalingUsesStableRevision(t *testing.T) {
 func TestScalingRejectedWhenCapacityInsufficient(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
 	cr.Spec.Replicas = 3
-	cr.Spec.WarmupCount = 0
+	cr.Spec.WarmupCount = int32Ptr(0)
 	stable := makeStable(t, cr, cr.Spec.Revision)
 	cr.Status.Phase = v1alpha1.PhaseIdle
 
@@ -942,7 +946,7 @@ func TestBaselineFailedToIdleRefreshNothing(t *testing.T) {
 func TestRolledBackRefreshesOnlyWhenSpecEqualsStable(t *testing.T) {
 	// 情形一：spec 已经等于 stable（人工回滚后的正常状态）→ 刷。
 	cr := newTestCR(fixtureName, fixtureNamespace)
-	cr.Spec.WarmupCount = 0
+	cr.Spec.WarmupCount = int32Ptr(0)
 	stable := makeStable(t, cr, cr.Spec.Revision)
 	cr.Status.Phase = v1alpha1.PhaseRolledBack
 	cr.Status.ActiveRelease = "some-canary"
@@ -968,7 +972,7 @@ func TestRolledBackRefreshesOnlyWhenSpecEqualsStable(t *testing.T) {
 
 	// 情形二：用户回滚期间改成第三个版本 → 不刷（保留新意图）。
 	cr2 := newTestCR(fixtureName, fixtureNamespace)
-	cr2.Spec.WarmupCount = 0
+	cr2.Spec.WarmupCount = int32Ptr(0)
 	stable2 := makeStable(t, cr2, cr2.Spec.Revision)
 	cr2.Spec.Revision = "sha256:aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000aaaa0000"
 	cr2.Status.Phase = v1alpha1.PhaseRolledBack
@@ -1018,14 +1022,26 @@ func TestClassifyErrorRetriesThenExhausts(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
 	f := newStageFixture(t, cr)
 
-	var res ReconcileResult
+	// 记下每一轮的可重试退避：8.2 要求 1 秒起、每次翻倍、上限 5 秒，
+	// 第 5 次满阈值之后改成 30 秒的稳态巡检（只读期由 handleRetryExhausted 接管）。
+	var backoff []int32
 	for i := 0; i < 5; i++ {
 		got := f.get()
 		conflict := apierrors.NewConflict(schema.GroupResource{Group: "modelrollout", Resource: "modelrollouts"}, "demo", nil)
-		res = f.r.classifyError(f.ctx(), got, conflict, ReconcileResult{})
+		res := f.r.classifyError(f.ctx(), got, conflict, ReconcileResult{})
+		backoff = append(backoff, res.AfterSeconds)
 		f.clk.Advance(time.Second)
 	}
-	_ = res
+	wantBackoff := []int32{1, 2, 4, 5, steadyIntervalSeconds}
+	if len(backoff) != len(wantBackoff) {
+		t.Fatalf("记到 %d 次退避，应为 %d 次: %v", len(backoff), len(wantBackoff), backoff)
+	}
+	for i := range wantBackoff {
+		if backoff[i] != wantBackoff[i] {
+			t.Fatalf("第 %d 次的可重试退避 = %d 秒，应为 %d 秒（8.2）: %v",
+				i+1, backoff[i], wantBackoff[i], backoff)
+		}
+	}
 
 	after := f.get()
 	if after.Status.RetryCount != 5 {
@@ -1085,7 +1101,7 @@ func TestHandleRetryExhaustedDecrements(t *testing.T) {
 // 指纹命中 lastFailedFingerprint 时只发 Event，reason 写 RollbackBlocked（3.2、9.2）。
 func TestRollbackBlockedEmitsEvent(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
-	cr.Spec.WarmupCount = 0
+	cr.Spec.WarmupCount = int32Ptr(0)
 	stable := makeStable(t, cr, cr.Spec.Revision)
 	fp, err := SpecFingerprint(cr.Spec)
 	if err != nil {
@@ -1119,7 +1135,7 @@ func TestRollbackBlockedEmitsEvent(t *testing.T) {
 // 人工回滚从 Idle 进 RollingBack，并重置 rolloutStartedAt / rolloutID（4.6、4.1）。
 func TestManualRollbackEntersRollingBack(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
-	cr.Spec.WarmupCount = 0
+	cr.Spec.WarmupCount = int32Ptr(0)
 	stable := makeStable(t, cr, cr.Spec.Revision)
 	cr.Status.Phase = v1alpha1.PhaseIdle
 	cr.Status.RolloutStartedAt = nil
@@ -1152,7 +1168,7 @@ func TestManualRollbackEntersRollingBack(t *testing.T) {
 func TestWarmingFailedOnHalfPositions(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
 	cr.Spec.Replicas = 2
-	cr.Spec.WarmupCount = 3
+	cr.Spec.WarmupCount = int32Ptr(3)
 	cr.Spec.WarmupPrompts = []string{"hi", "there", "you"}
 
 	release := makePublication(t, cr, cr.Spec.Revision)
@@ -1289,7 +1305,7 @@ func TestRebuildingRestoresStableThenRolledBack(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)
 	cr.Spec.Replicas = 1
 	cr.Spec.TrafficShiftDelaySeconds = 0
-	cr.Spec.WarmupCount = 0
+	cr.Spec.WarmupCount = int32Ptr(0)
 	stable := makeStable(t, cr, cr.Spec.Revision)
 	canary := makePublication(t, cr, "sha256:9999000099990000999900009999000099990000999900009999000099990000")
 	cr.Status.Phase = v1alpha1.PhaseRebuilding

@@ -30,10 +30,10 @@ cd "$(dirname "$0")/../.."
 ROOT="$(pwd)"
 
 if [ "${SKIP_ENVTEST}" = "1" ]; then
-  echo "=== go test (no envtest) ==="
+  echo "=== go test -race (no envtest) ==="
   PKGS=$(go list ./... | grep -v '/test/e2e' | grep -v '/internal/controller$' | grep -v '/internal/webhook/')
   # shellcheck disable=SC2086
-  exec go test ${PKGS} -count=1
+  exec go test -race ${PKGS} -count=1
 fi
 
 # 1) 环境变量优先
@@ -68,4 +68,4 @@ fi
 
 PKGS=$(go list ./... | grep -v '/test/e2e')
 # shellcheck disable=SC2086
-exec go test ${PKGS} -count=1
+exec go test -race ${PKGS} -count=1

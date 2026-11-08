@@ -186,6 +186,11 @@ func (in *ModelRolloutList) DeepCopyObject() runtime.Object {
 func (in *ModelRolloutSpec) DeepCopyInto(out *ModelRolloutSpec) {
 	*out = *in
 	in.Template.DeepCopyInto(&out.Template)
+	if in.WarmupCount != nil {
+		in, out := &in.WarmupCount, &out.WarmupCount
+		*out = new(int32)
+		**out = **in
+	}
 	if in.WarmupPrompts != nil {
 		in, out := &in.WarmupPrompts, &out.WarmupPrompts
 		*out = make([]string, len(*in))

@@ -67,7 +67,7 @@ func defaultSpec() v1alpha1.ModelRolloutSpec {
 		ReadinessTTFTMillis:     v1alpha1.DefaultReadinessTTFTMillis,
 		TrafficShiftDelaySeconds: v1alpha1.DefaultTrafficShiftDelaySeconds,
 		AutoRollback:            true,
-		WarmupCount:             v1alpha1.DefaultWarmupCount,
+		WarmupCount:             int32Ptr(v1alpha1.DefaultWarmupCount),
 		FailedTTLSeconds:        v1alpha1.DefaultFailedTTLSeconds,
 		Template:                runtime.RawExtension{Raw: raw},
 		Analysis: v1alpha1.AnalysisSpec{

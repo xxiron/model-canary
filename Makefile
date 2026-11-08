@@ -59,12 +59,20 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+# RACE 是 go test 的竞态检测开关（CR 第 2 轮 #21）。
+#
+# 之前 -race 从未在任何环境跑过：唯一的并发用例（TestConcurrentSampleIsRaceFree）
+# 也没有任何断言，数据竞争一旦引入没人会发现。默认打开；显式置空可临时关掉：
+#   make test RACE=
+# Windows 上跑不了（envtest 的依赖包在 Windows 编译不过），所以 CI 在 Linux 侧执行。
+RACE ?= -race
+
 .PHONY: test
 test: manifests generate fmt vet envtest ## Run tests.
 	@# 用本仓的 fetch-envtest.sh 而不是 setup-envtest 的 release tarball：
 	@# 后者在国内常被限速（实测 10 分钟无进展），前者直连 dl.k8s.io + GitHub。
 	@bash ./hack/bash/fetch-envtest.sh $(ENVTEST_K8S_VERSION)
-	KUBEBUILDER_ASSETS="$(shell bash ./hack/bash/fetch-envtest.sh $(ENVTEST_K8S_VERSION) >/dev/null && echo "$(pwd)/$(LOCALBIN)/k8s/v$(ENVTEST_K8S_VERSION)")" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	KUBEBUILDER_ASSETS="$(shell bash ./hack/bash/fetch-envtest.sh $(ENVTEST_K8S_VERSION) >/dev/null && echo "$(pwd)/$(LOCALBIN)/k8s/v$(ENVTEST_K8S_VERSION)")" go test $(RACE) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.

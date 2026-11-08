@@ -253,7 +253,7 @@ func TestWarmupZeroCountCompletesWarming(t *testing.T) {
 	t.Run("first-deploy", func(t *testing.T) {
 		cr := newTestCR(fixtureName, fixtureNamespace)
 		cr.Spec.Replicas = 1
-		cr.Spec.WarmupCount = 0
+		cr.Spec.WarmupCount = int32Ptr(0)
 		cr.Spec.WarmupPrompts = nil
 		release := makePublication(t, cr, cr.Spec.Revision)
 		cr.Status.Phase = v1alpha1.PhaseWarming
@@ -279,7 +279,7 @@ func TestWarmupZeroCountCompletesWarming(t *testing.T) {
 	t.Run("upgrade", func(t *testing.T) {
 		cr := newTestCR(fixtureName, fixtureNamespace)
 		cr.Spec.Replicas = 1
-		cr.Spec.WarmupCount = 0
+		cr.Spec.WarmupCount = int32Ptr(0)
 		cr.Spec.WarmupPrompts = nil
 		stable := makeStable(t, cr, cr.Spec.Revision)
 		canary := makePublication(t, cr,

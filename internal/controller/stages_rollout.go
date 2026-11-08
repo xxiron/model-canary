@@ -574,7 +574,7 @@ func (r *Reconciler) runWarming(
 	}
 
 	sentBefore := warmupSentTotal(cr.Status.WarmupSent)
-	state, err := r.podsFor(cr).Warm(ctx, pods, prompts, cr.Spec.WarmupCount, cr.Status.WarmupSent)
+	state, err := r.podsFor(cr).Warm(ctx, pods, prompts, cr.Spec.WarmupCountOrDefault(), cr.Status.WarmupSent)
 	if err != nil {
 		// 5.2 的请求失败不是错误，只有配置错误（warmupCount>0 但 prompts 为空）会到这。
 		return ReconcileResult{}, err
@@ -602,7 +602,7 @@ func (r *Reconciler) runWarming(
 		return r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonWarmupFailed)
 	}
 
-	if !warmupComplete(pods, state, cr.Spec.WarmupCount) {
+	if !warmupComplete(pods, state, cr.Spec.WarmupCountOrDefault()) {
 		// 5.2：一轮只发一波，发完 RequeueAfter 3 秒。预热条数在涨就算有进展。
 		return ReconcileResult{Requeue: true, AfterSeconds: warmupWaveSeconds, Progressed: true}, nil
 	}

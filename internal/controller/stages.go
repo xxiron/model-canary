@@ -26,10 +26,10 @@ package controller
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"strconv"
@@ -312,7 +312,10 @@ func isRetryableAPIError(err error) bool {
 		apierrors.IsInternalError(err) {
 		return true
 	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	// 注意：context.Canceled 不算可重试错误，见 isRetryableError 的调用方。
+	// 优雅停机 / leader 切换时每个 in-flight reconcile 都会返回 canceled，
+	// 把它计入错误预算会留下脏计数（虽然那时 patch 多半也失败，但一旦成功就污染了）。
+	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 	var apiStatus apierrors.APIStatus
@@ -841,10 +844,16 @@ func (r *Reconciler) stableRevisionOf(
 }
 
 // newRolloutID 生成一次发布的短随机串（12.5：进 Preflight 生成，回滚也生成）。
-func newRolloutID() string {
+// newRolloutID 生成一次发布的短随机串（详细设计 12.5：进 Preflight 生成，回滚也生成）。
+//
+// 随机源和时钟都作为参数传入，便于测试注入：
+//   - reader 生产用 crypto/rand.Reader，测试用固定 reader 可以断言 ID 稳定；
+//   - 取不到随机数时退回「纳秒时间戳」，用注入的时钟而不是 time.Now()，
+//     否则快进假时钟的用例会拿到与时间轴无关的值。
+func newRolloutID(now time.Time, reader io.Reader) string {
 	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
+	if _, err := io.ReadFull(reader, b[:]); err != nil {
+		return strconv.FormatInt(now.UnixNano()%1_000_000, 10)
 	}
 	return hex.EncodeToString(b[:])
 }

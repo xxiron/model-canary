@@ -21,6 +21,7 @@ package controller
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -219,7 +220,7 @@ func (r *Reconciler) enterPreflight(
 		selectorHasPod = len(r.podsOfRelease(ctx, cr, selectorRelease)) > 0
 	}
 
-	rolloutID := newRolloutID()
+	rolloutID := newRolloutID(r.now(), cryptorand.Reader)
 	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 		if interruptStartedAt != nil {
 			st.InterruptWindowSeconds += int64(now.Sub(interruptStartedAt.Time) / time.Second)

@@ -21,6 +21,7 @@ package controller
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
 	"sort"
@@ -564,7 +565,7 @@ func (r *Reconciler) enterRollbackState(
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) error {
 	now := r.now()
-	rolloutID := newRolloutID()
+	rolloutID := newRolloutID(r.now(), cryptorand.Reader)
 	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 		mt := metav1.NewTime(now)
 		st.RolloutStartedAt = &mt

@@ -220,8 +220,16 @@ func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.Model
 	case modelrolloutv1alpha1.PhaseFailed:
 		return r.runFailed(ctx, cr)
 	default:
-		// 未知 phase（status 被外部改坏）：重置回 Idle 重新判定。
-		return ReconcileResult{Requeue: true, AfterSeconds: 5}, nil
+		// 未知 phase（status 被外部改坏，或未来新增阶段回滚到旧版本控制器）：
+		// 真的重置回 Idle 重新判定。
+		//
+		// 只 requeue 不改 phase 的话，对象会进入 5 秒一次的热循环：既不自愈也不报错，
+		// 只能人工改 status。走 transition 还能留下一条 Event 和 phaseStartedAt。
+		r.logError(ctx, cr, nil, "未知 phase，重置回 Idle 重新判定",
+			"unknownPhase", string(cr.Status.Phase))
+		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
+			"status.phase 是一个未知值（"+string(cr.Status.Phase)+"），已重置回 Idle")
+		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseIdle, "")
 	}
 }
 

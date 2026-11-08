@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
 	"github.com/sjx/model-rollout/internal/capacity"
@@ -1165,6 +1166,21 @@ func (r *Reconciler) promote(
 	})
 }
 
+// serviceSelectorNow 读 Service 当前**实际**的 selector。
+// Service 不存在（或读失败）时返回 nil：调用方用 maps.Equal(nil, target) 得到 false，
+// 从而走「必须写新时间戳」的分支 —— 建 Service 本身就是一次写，这个结论是对的。
+func (r *Reconciler) serviceSelectorNow(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+) map[string]string {
+	var svc corev1.Service
+	err := r.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: cr.Name}, &svc)
+	if err != nil {
+		return nil
+	}
+	return svc.Spec.Selector
+}
+
 // switchSelector 把 Service selector 切到 release，并保证 status.serviceSelector 与
 // status.selectorSwitchedAt 同轮写对（详细设计 4.3、12.7）。
 //
@@ -1178,7 +1194,19 @@ func (r *Reconciler) switchSelector(
 	release string,
 ) error {
 	target := traffic.SelectorFor(cr.Name, release)
-	already := maps.Equal(cr.Status.ServiceSelector, target) && cr.Status.SelectorSwitchedAt != nil
+
+	// 「已经在目标上」必须基于 **Service 的现况**判断，不能基于 status。
+	//
+	// 踩过的坑：status 里记着目标 selector，但 Service 被外部改到了别的 release。
+	// 这时如果按 status 判 already=true，ensureService 会把 Service 改回来（这是写操作），
+	// 而我们又直接 return 不更新 selectorSwitchedAt —— 传播延迟仍按旧时间戳算，
+	// AssertEndpoints 以为早就等够了，立刻执行 → EndpointSlice 还没收敛
+	// → 判 PropagationTimeout → **把一次正常切流打成回滚**。
+	//
+	// 读不到 Service（还没建）时返回 nil，maps.Equal(nil, target) 为 false，
+	// 于是走「必须写新时间戳」的分支 —— 这也是对的：建 Service 本身就是一次写。
+	onTargetBefore := maps.Equal(r.serviceSelectorNow(ctx, cr), target) &&
+		cr.Status.SelectorSwitchedAt != nil
 
 	// 先保证 Service 存在（被删掉时恢复不了流量），它会顺带把 selector 校准到 release。
 	if _, err := r.ensureService(ctx, cr, release); err != nil {
@@ -1200,7 +1228,9 @@ func (r *Reconciler) switchSelector(
 		return err
 	}
 
-	if already {
+	if onTargetBefore {
+		// 前后都在目标上，且已持久化过时间戳：本轮没有发生 Service 写入，
+		// 沿用旧时刻，不要每轮把传播起点往后推。
 		return nil
 	}
 	now := r.now()
@@ -1748,15 +1778,38 @@ func (r *Reconciler) rebuildStalePods(
 		}
 
 		attempts := cr.Status.RebuildAttempts[key] + 1
-		if err := pm.Rebuild(ctx, tmpl, rev, slot); err != nil {
-			return true, ReconcileResult{}, err
-		}
+
+		// **先写计数，再动手重建。**
+		//
+		// maxRebuildAttempts 是唯一的重建熔断。原来的顺序是「重建成功后才写计数」，
+		// 一旦那次 status 写失败，下一轮读到的还是旧值 → 同一个位置被无限次删掉重建，
+		// 而每次 Rebuild 还要等 waitPodGone（最多 30 秒），单 worker 直接被卡死。
+		//
+		// 先写后动的最坏情况是「消耗了一次计数但重建没成功」，比无限重建安全得多；
+		// 重建失败时下面会把这一格退回去，不让用户白占熔断预算。
 		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 			if st.RebuildAttempts == nil {
 				st.RebuildAttempts = map[string]int32{}
 			}
 			st.RebuildAttempts[key] = attempts
-			// 换 Pod 之后这个位置的探测计数必须整体重置（5.2）。
+		}); err != nil {
+			return true, ReconcileResult{}, err
+		}
+
+		if err := pm.Rebuild(ctx, tmpl, rev, slot); err != nil {
+			// 重建没成，把这一格退回去：失败的原因通常是暂时性的（对象还在终止中），
+			// 不该记成这个位置的「连续重建」。
+			_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+				if st.RebuildAttempts != nil {
+					st.RebuildAttempts[key] = attempts - 1
+				}
+			})
+			return true, ReconcileResult{}, err
+		}
+
+		// 重建成功：换 Pod 之后这个位置的探测计数必须整体重置（5.2）。
+		// 放在 Rebuild 之后写，避免重建失败时把还在跑的那个 Pod 的探测历史清掉。
+		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 			delete(st.ProbeState, key)
 			delete(st.WarmupSent, key)
 		}); err != nil {

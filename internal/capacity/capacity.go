@@ -136,6 +136,20 @@ type nodeState struct {
 func (CapacityPlanner) Plan(req PlanRequest) Plan {
 	plan := Plan{}
 
+	// MemoryBytes 是后面所有除法的分母，必须自己校验。
+	//
+	// 这是整个 operator 唯一的 panic 风险点，而 manager 是单进程单 worker：
+	// 一次除零 panic 会让 manager 崩溃重启，**所有** ModelRollout 一起停摆。
+	// 正常路径上 validating webhook 会拒绝 modelMemoryBytes<=0，但 webhook 可以被关掉
+	// （cmd/main.go 的 ENABLE_WEBHOOKS=false），也可能有对象在 webhook 上线之前就落盘了。
+	// 纯函数必须自带断言，不能依赖调用方。
+	if req.MemoryBytes <= 0 {
+		return Plan{
+			Sufficient:    false,
+			ShortageBytes: 0,
+		}
+	}
+
 	// ---- 1/3. 逐节点算剩余 ----
 	states := make([]nodeState, 0, len(req.Nodes))
 	for _, node := range req.Nodes {

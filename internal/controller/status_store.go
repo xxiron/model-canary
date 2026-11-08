@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,6 +43,24 @@ import (
 // 这类兜底逻辑集中放在 Reconciler 的入口，不散在各阶段。
 type StatusStore struct {
 	Client client.Client
+
+	// Reader 用于 409 冲突后的重读，必须是**直读 apiserver** 的 client
+	// （NewReconciler 注入 mgr.GetAPIReader()），不能是带 informer 缓存的 Client。
+	//
+	// 原因：Client 的 Get 走 informer cache，409 之后立刻重读很可能拿到同一份
+	// 陈旧对象（同一 resourceVersion），5 次尝试全部以相同冲突失败，
+	// 本轮所有 status 更新丢失。而 StatusStore 是唯一写入口，它失败等于整轮白跑。
+	//
+	// 为 nil 时退化用 Client（单测里 fake client 没有缓存，行为等价）。
+	Reader client.Reader
+}
+
+// reader 返回重读用的 client。
+func (s *StatusStore) reader() client.Reader {
+	if s.Reader != nil {
+		return s.Reader
+	}
+	return s.Client
 }
 
 // Get 读当前对象。NotFound 原样返回，调用方用 client.IgnoreNotFound 处理。
@@ -66,8 +85,18 @@ func (s *StatusStore) Patch(ctx context.Context, key types.NamespacedName, mutat
 
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			// 冲突后要退避再重读：立刻重读几乎必然撞上同一份状态，
+			// 连续 5 次空转既浪费 apiserver 又把本轮状态更新丢光。
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("StatusStore.Patch: %w", ctx.Err())
+			case <-time.After(conflictBackoff(attempt)):
+			}
+		}
+
 		cr := &v1alpha1.ModelRollout{}
-		if err := s.Client.Get(ctx, key, cr); err != nil {
+		if err := s.reader().Get(ctx, key, cr); err != nil {
 			return fmt.Errorf("StatusStore.Patch: get: %w", err)
 		}
 
@@ -85,6 +114,15 @@ func (s *StatusStore) Patch(ctx context.Context, key types.NamespacedName, mutat
 		return nil
 	}
 	return fmt.Errorf("StatusStore.Patch: conflict after %d attempts: %w", maxAttempts, lastErr)
+}
+
+// conflictBackoff 是 409 重试之间的退避：10ms 起，每次翻倍，封顶 100ms。
+func conflictBackoff(attempt int) time.Duration {
+	d := 10 * time.Millisecond << uint(attempt-1)
+	if d > 100*time.Millisecond || d <= 0 {
+		d = 100 * time.Millisecond
+	}
+	return d
 }
 
 // AppendHistory 往 revisionHistory 追加一条，超过 5 条丢最早（详细设计 12.7）。

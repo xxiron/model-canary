@@ -72,17 +72,23 @@ func (r ReconcileResult) Result() ctrl.Result {
 // cmd/main.go 只调这个函数，保证 envtest 里的 NewTestReconciler 和生产路径
 // 注入的是同一组接口（详细设计第 10 节）。
 func NewReconciler(mgr ctrl.Manager) *Reconciler {
+	clk := clock.Real{}
+
 	return &Reconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Clock:    clock.Real{},
-		Status:   &StatusStore{Client: mgr.GetClient()},
-		Events:   NewEventRecorder(mgr.GetEventRecorderFor("modelrollout-controller"), nil),
-		SM:       StateMachine{},
-		Pods:     &pod.Manager{Client: mgr.GetClient()},
-		Traffic:  &traffic.Manager{Client: mgr.GetClient()},
-		Prober:   &probe.Prober1{},
-		Analyzer: &analyze.Analyzer1{},
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+		Clock:  clk,
+		// Reader 必须是 APIReader（直读 apiserver），不能是带缓存的 Client：
+		// 409 冲突后从缓存重读很可能拿到同一份陈旧对象，5 次重试全空转。
+		Status: &StatusStore{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()},
+		Events: NewEventRecorder(mgr.GetEventRecorderFor("modelrollout-controller"), nil),
+		SM:     StateMachine{},
+		Pods:   &pod.Manager{Client: mgr.GetClient()},
+		Traffic: &traffic.Manager{Client: mgr.GetClient()},
+		// 探测和采样都依赖时间（加载窗口、基线 TTL）。不注入时钟的话，
+		// envtest 快进假时钟时它们仍按真实时间算，用例表现与生产不一致。
+		Prober:   &probe.Prober1{Now: clk.Now},
+		Analyzer: &analyze.Analyzer1{Clock: clk},
 		Backer:   &rollback.Rollbacker{},
 	}
 }

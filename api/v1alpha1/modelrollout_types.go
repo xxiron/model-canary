@@ -45,6 +45,11 @@ type ModelRolloutSpec struct {
 	Template runtime.RawExtension `json:"template"`
 
 	// ModelMemoryBytes 是单个副本在一张卡上的显存占用，必填，且更新时不可改（详细设计 8.3）。
+	//
+	// Minimum=1 是容量计算的兜底：这个值是容量算法里所有除法的分母，
+	// 为 0 会让 capacity.Plan 除零 panic，而 manager 是单进程，会让所有 CR 一起停摆。
+	// webhook 会拒 0，但 webhook 可以被关掉（ENABLE_WEBHOOKS=false），所以 schema 也要挡。
+	// +kubebuilder:validation:Minimum=1
 	ModelMemoryBytes int64 `json:"modelMemoryBytes"`
 
 	// CapacityPolicy 是容量不足时的处理方式。

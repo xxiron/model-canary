@@ -380,3 +380,38 @@ func gpuNode(name string, totalBytes int64, physicalCards int64, multiplier int3
 		HasCapacityLabel: true,
 	}
 }
+
+// MemoryBytes 是容量算法里所有除法的分母，为 0 必须安全返回而不是 panic。
+//
+// 这是整个 operator 唯一的 panic 风险点：manager 单进程单 worker，
+// 一次 panic 会让所有 CR 一起停摆。webhook 会拒 0 但可以被关掉，
+// 所以纯函数必须自带断言。
+func TestPlanRejectsZeroMemoryBytes(t *testing.T) {
+	cases := []int64{0, -1, -1 << 30}
+	for _, mb := range cases {
+		plan := mustPlan(t, PlanRequest{
+			Mode:          ModePreflight,
+			TargetRelease: "new",
+			MemoryBytes:   mb,
+			PendingCount:  1,
+			Nodes:         []NodeCandidate{gpuNode("node-a", 48*gib, 2, 1)},
+		})
+		if plan.Sufficient {
+			t.Fatalf("MemoryBytes=%d 时不能判够（分母非法），否则调用方会真的去建 Pod", mb)
+		}
+	}
+}
+
+// 分母非法时即使 PendingCount=0 也要判不足：调用方拿到「够」就会继续往下走。
+func TestPlanRejectsZeroMemoryBytesEvenWithNoPending(t *testing.T) {
+	plan := mustPlan(t, PlanRequest{
+		Mode:          ModePreflight,
+		TargetRelease: "new",
+		MemoryBytes:   0,
+		PendingCount:  0,
+		Nodes:         []NodeCandidate{gpuNode("node-a", 48*gib, 2, 1)},
+	})
+	if plan.Sufficient {
+		t.Fatal("分母非法时不能判够")
+	}
+}

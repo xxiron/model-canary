@@ -19,8 +19,10 @@ package controller
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -347,11 +349,28 @@ func (r *Reconciler) injectAnalyzerPort(cr *modelrolloutv1alpha1.ModelRollout) {
 // 容量计算依赖全局剩余显存，并发 reconcile 会让两个对象读到同一个剩余值，
 // 各自判断都够，实际不够（详细设计 7）。
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&modelrolloutv1alpha1.ModelRollout{}).
+	b := ctrl.NewControllerManagedBy(mgr).
+		For(&modelrolloutv1alpha1.ModelRollout{}, builder.WithPredicates(modelRolloutPredicate{})).
 		Named("modelrollout").
-		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
-		Complete(r)
+		WithOptions(controller.Options{MaxConcurrentReconciles: 1})
+
+	// 详细设计第 7 节的四个事件源。Pod / Node / Service 的变更以前只能靠 RequeueAfter
+	// 轮询（稳态 30 秒、发布中 5 秒）才发现，故障响应慢一拍；接上之后是即时唤醒。
+	//
+	// 注意 watch 不替代 RequeueAfter：需要「等」的路径（阶段超时、观察期采样、传播延迟、
+	// 探测重试、Pending 重算、Failed TTL）仍然靠定时重排，见 3.3 与 12.6。
+	if r.Pods != nil && r.Pods.Client != nil {
+		b = b.Watches(&corev1.Pod{}, podPredicate())
+	}
+	if r.Traffic != nil && r.Traffic.Client != nil {
+		b = b.Watches(&corev1.Service{}, serviceToModelRollout(), builder.WithPredicates(servicePredicate{}))
+	}
+	if r.Client != nil {
+		// Node 事件要分发到所有 CR（容量是全局口径），所以传一个 Reader 进去列对象。
+		b = b.Watches(&corev1.Node{}, nodeToModelRollouts(r.Client), builder.WithPredicates(nodePredicate{}))
+	}
+
+	return b.Complete(r)
 }
 
 // ---- 小工具 ----

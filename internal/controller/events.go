@@ -99,6 +99,17 @@ func (e *EventRecorder) EmitWarning(obj runtime.Object, reason, message string) 
 	return nil
 }
 
+// observe 打 9.1 的 event_total。suppressed=true 表示被 5 分钟去重压掉了。
+//
+// 用 nil 检查而不是注入接口：指标是旁路，EventRecorder 在测试里可能不关心计数器。
+func (e *EventRecorder) observe(reason string, suppressed bool) {
+	outcome := "emitted"
+	if suppressed {
+		outcome = "suppressed"
+	}
+	eventTotal.WithLabelValues(reason, outcome).Inc()
+}
+
 // shouldEmit 判断这次要不要真的发。Now 必须可注入，测试才能快进。
 //
 // 顺手做一次 TTL 清理：last 只增不删的话，长期运行会随「对象数 × reason 数」

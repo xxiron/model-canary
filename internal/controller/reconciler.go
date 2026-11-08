@@ -253,6 +253,13 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.Mo
 	now := r.Clock.Now()
 	prev := cr.Status.Phase
 
+	// 9.1：阶段迁移的指标。放在状态写入之前打点：指标是旁路，
+	// 它失败不该影响状态机唯一的写入口。
+	if next != prev {
+		r.observePhase(prev, next)
+		r.observePhaseStalled(prev, cr.Status.PhaseStartedAt, now)
+	}
+
 	err := r.Status.Patch(ctx, client.ObjectKeyFromObject(cr), func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 		if next != prev {
 			st.Phase = next

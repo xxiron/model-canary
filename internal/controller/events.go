@@ -69,12 +69,12 @@ func NewEventRecorder(rec record.EventRecorder, now func() time.Time) *EventReco
 // message 要带上定位信息（详细设计 5.4）：权重加载失败要带 exitCode、restartCount、
 // 容器名、modelMemoryBytes 和命中节点的 gpu-memory-bytes，用户才能判断是不是声明值写错了。
 func (e *EventRecorder) Emit(obj runtime.Object, reason, message string) error {
-	kind, name, err := objectIdentity(obj)
+	kind, ns, name, err := objectIdentity(obj)
 	if err != nil {
 		return err
 	}
 
-	key := kind + "/" + name + "/" + reason
+	key := kind + "/" + ns + "/" + name + "/" + reason
 	if !e.shouldEmit(key) {
 		return nil
 	}
@@ -85,12 +85,12 @@ func (e *EventRecorder) Emit(obj runtime.Object, reason, message string) error {
 
 // EmitWarning 发一条 Warning 类型的 Event，去重规则同 Emit。
 func (e *EventRecorder) EmitWarning(obj runtime.Object, reason, message string) error {
-	kind, name, err := objectIdentity(obj)
+	kind, ns, name, err := objectIdentity(obj)
 	if err != nil {
 		return err
 	}
 
-	key := kind + "/" + name + "/w/" + reason
+	key := kind + "/" + ns + "/" + name + "/w/" + reason
 	if !e.shouldEmit(key) {
 		return nil
 	}
@@ -100,6 +100,10 @@ func (e *EventRecorder) EmitWarning(obj runtime.Object, reason, message string) 
 }
 
 // shouldEmit 判断这次要不要真的发。Now 必须可注入，测试才能快进。
+//
+// 顺手做一次 TTL 清理：last 只增不删的话，长期运行会随「对象数 × reason 数」
+// 单调增长，CR 反复删建就是持续的泄漏。清理成本是 O(条目数)，
+// 而条目数等于 5 分钟内活跃的事件数，很小。
 func (e *EventRecorder) shouldEmit(key string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -108,15 +112,26 @@ func (e *EventRecorder) shouldEmit(key string) bool {
 	if t, ok := e.last[key]; ok && now.Sub(t) < e.Dedup {
 		return false
 	}
+
+	// 只清过期的：留着还没到期的条目才能继续去重。
+	for k, t := range e.last {
+		if now.Sub(t) >= e.Dedup {
+			delete(e.last, k)
+		}
+	}
+
 	e.last[key] = now
 	return true
 }
 
-// objectIdentity 取出 (kind, name) 做去重键。
-func objectIdentity(obj runtime.Object) (kind, name string, err error) {
+// objectIdentity 取出 (kind, namespace, name) 做去重键。
+//
+// 必须带 namespace：两个 namespace 里有同名 CR 时，只按 name 去重会让第二个对象
+// 的事件被静默吞掉 —— 而那正是最需要 Event 的时候。
+func objectIdentity(obj runtime.Object) (kind, ns, name string, err error) {
 	accessor, err := meta.Accessor(obj)
 	if err != nil {
-		return "", "", fmt.Errorf("EventRecorder: read object meta: %w", err)
+		return "", "", "", fmt.Errorf("EventRecorder: read object meta: %w", err)
 	}
-	return fmt.Sprintf("%T", obj), accessor.GetName(), nil
+	return fmt.Sprintf("%T", obj), accessor.GetNamespace(), accessor.GetName(), nil
 }

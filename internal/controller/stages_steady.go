@@ -624,7 +624,7 @@ func (r *Reconciler) runPromoted(
 		StartedAt: cr.Status.RolloutStartedAt,
 		Result:    modelrolloutv1alpha1.ResultSucceeded,
 	}
-	if err := r.Status.AppendHistory(ctx, keyOf(cr), record); err != nil {
+	if err := r.Status.AppendHistory(ctx, keyOf(cr), record, r.now()); err != nil {
 		return ReconcileResult{}, err
 	}
 
@@ -690,7 +690,7 @@ func (r *Reconciler) runRolledBack(
 		StartedAt: cr.Status.RolloutStartedAt,
 		Result:    result,
 	}
-	if err := r.Status.AppendHistory(ctx, keyOf(cr), record); err != nil {
+	if err := r.Status.AppendHistory(ctx, keyOf(cr), record, r.now()); err != nil {
 		return ReconcileResult{}, err
 	}
 

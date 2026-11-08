@@ -130,15 +130,46 @@ func conflictBackoff(attempt int) time.Duration {
 // 注意 Promoted 记的是**本次发布那个版本**的指纹，不是当时 spec 的指纹（详细设计 4.1 末段）：
 // 发布后期用户可以再提交一次 spec，被 reject 挡在门外；记当前 spec 会让新意图被静默吞掉。
 // 这一点由调用方保证，这里只负责追加和裁剪。
-func (s *StatusStore) AppendHistory(ctx context.Context, key types.NamespacedName, record v1alpha1.RevisionRecord) error {
+//
+// **幂等**：同一个 (rolloutID, phase, revision) 已经写过就跳过。
+// 调用方的顺序是「先 append history，再 patch active*/phase」，其中任何一步失败后重入
+// 都会再 append 一条；历史上限只有 5 条，一次发布重复 2~3 次就能把真正的历史挤掉，
+// 「这个版本到底发了几次」完全不可信。
+//
+// now 由调用方从注入的 Clock 传入，不用 metav1.Now()：envtest 快进假时钟时，
+// FinishedAt 必须和 StartedAt 落在同一条时间轴上。
+func (s *StatusStore) AppendHistory(
+	ctx context.Context,
+	key types.NamespacedName,
+	record v1alpha1.RevisionRecord,
+	now time.Time,
+) error {
 	return s.Patch(ctx, key, func(st *v1alpha1.ModelRolloutStatus) {
+		if historyHasRecord(st.RevisionHistory, record) {
+			return
+		}
 		if record.FinishedAt == nil {
-			now := metav1.Now()
-			record.FinishedAt = &now
+			mt := metav1.NewTime(now)
+			record.FinishedAt = &mt
 		}
 		st.RevisionHistory = append(st.RevisionHistory, record)
 		if over := len(st.RevisionHistory) - v1alpha1.MaxRevisionHistory; over > 0 {
 			st.RevisionHistory = st.RevisionHistory[over:]
 		}
 	})
+}
+
+// historyHasRecord 判断同一个版本、同一个阶段、同一种结果是否已有记录。
+//
+// 只比这三项，不比 StartedAt/FinishedAt：重入时的时间戳必然不同，比时间就没法去重了。
+// 三项组合在一次发布里唯一（同一版本不可能在同一阶段产生两条不同结果的记录），
+// 所以这个键足够区分「重复写入」和「真的又发了一次」——后者会带新的 revision 或新阶段。
+func historyHasRecord(history []v1alpha1.RevisionRecord, r v1alpha1.RevisionRecord) bool {
+	for i := range history {
+		h := history[i]
+		if h.Revision == r.Revision && h.Phase == r.Phase && h.Result == r.Result {
+			return true
+		}
+	}
+	return false
 }

@@ -95,7 +95,7 @@ func TestStatusStoreAppendHistoryCapsAtFive(t *testing.T) {
 			Revision: "rev-" + string(rune('a'+i)),
 			Result:   v1alpha1.ResultSucceeded,
 		}
-		if err := store.AppendHistory(ctx, key, rec); err != nil {
+		if err := store.AppendHistory(ctx, key, rec, mustTime(t, baseTime)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,7 +130,7 @@ func TestStatusStoreAppendHistoryFillsFinishedAt(t *testing.T) {
 	store := &StatusStore{Client: c}
 	key := types.NamespacedName{Name: "t", Namespace: "default"}
 
-	if err := store.AppendHistory(ctx, key, v1alpha1.RevisionRecord{Revision: "r", Result: v1alpha1.ResultFailed}); err != nil {
+	if err := store.AppendHistory(ctx, key, v1alpha1.RevisionRecord{Revision: "r", Result: v1alpha1.ResultFailed}, mustTime(t, baseTime)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.Get(ctx, key)

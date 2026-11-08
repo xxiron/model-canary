@@ -270,7 +270,11 @@ func (r *Reconciler) selfHealSelector(
 	// 收集「哪些 release 有可用副本」和它们的最近创建时间。
 	readyByRelease := map[string]int32{}
 	newest := map[string]time.Time{}
-	for _, p := range r.listPods(ctx, cr).Items {
+	allPods, err := r.listPods(ctx, cr)
+	if err != nil {
+		return err
+	}
+	for _, p := range allPods.Items {
 		p := p
 		release := p.Labels[modelrolloutv1alpha1.LabelRelease]
 		if release == "" || p.DeletionTimestamp != nil {
@@ -333,7 +337,13 @@ func (r *Reconciler) podsOnNotReadyNodes(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) bool {
-	pods := r.listPods(ctx, cr)
+	pods, err := r.listPods(ctx, cr)
+	if err != nil {
+		// 这个函数只用来给 Event message 拼「哪些 Pod 在失联节点上」，
+		// 读失败不该中断本轮，返回 false 即可。
+		r.logError(ctx, cr, err, "列出 Pod 失败，跳过节点失联检查")
+		return false
+	}
 	if len(pods.Items) == 0 {
 		return false
 	}

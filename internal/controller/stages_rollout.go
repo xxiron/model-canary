@@ -131,7 +131,10 @@ func (r *Reconciler) detectRevisionCollision(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) (bool, error) {
-	pods := r.listPods(ctx, cr)
+	pods, err := r.listPods(ctx, cr)
+	if err != nil {
+		return false, err
+	}
 
 	seen := make(map[string]string, len(pods.Items))
 	for i := range pods.Items {

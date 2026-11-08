@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -40,13 +41,23 @@ import (
 //
 // 为什么要包含 terminating：它们的显存还没释放，不计入会判出并不存在的空闲，
 // 紧接着建 Pod 必然 Pending（详细设计 5.1）。
-func (r *Reconciler) listPods(ctx context.Context, cr *v1alpha1.ModelRollout) *corev1.PodList {
+//
+// **必须返回 error，不许吞**。失败时返回空列表会被下游当成「一个 Pod 都没有」，
+// 后果分别是：
+//   - 容量预检按 0 占用判够 → 多建 Pod → Pending / 抢显存；
+//   - cleanupStateMaps 把全部 probeState / warmupSent 删掉 → 探测计数从 0 重来；
+//   - 回滚分支判成「旧 Pod 已被删」→ 走错分支（去重建本该还在的旧版本）。
+//
+// 一次 API 抖动就能同时触发上面三条，所以这里必须 fail-closed。
+func (r *Reconciler) listPods(ctx context.Context, cr *v1alpha1.ModelRollout) (*corev1.PodList, error) {
 	pods := &corev1.PodList{}
-	_ = r.List(ctx, pods,
+	if err := r.List(ctx, pods,
 		client.InNamespace(cr.Namespace),
 		client.MatchingLabels{v1alpha1.LabelName: cr.Name},
-	)
-	return pods
+	); err != nil {
+		return nil, fmt.Errorf("list pods for %s/%s: %w", cr.Namespace, cr.Name, err)
+	}
+	return pods, nil
 }
 
 // podsByRelease 按 release 分组。

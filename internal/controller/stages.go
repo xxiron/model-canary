@@ -895,7 +895,11 @@ func (r *Reconciler) podsOfRelease(
 	if release == "" {
 		return out
 	}
-	pods := r.listPods(ctx, cr)
+	pods, err := r.listPods(ctx, cr)
+	if err != nil {
+		r.logError(ctx, cr, err, "列出 Pod 失败")
+		return nil
+	}
 	for i := range pods.Items {
 		p := &pods.Items[i]
 		if p.Labels[modelrolloutv1alpha1.LabelRelease] == release {
@@ -1001,13 +1005,21 @@ func (r *Reconciler) planCapacity(
 	if err != nil {
 		return capacity.Plan{}, nil, fmt.Errorf("controller: 列节点: %w", err)
 	}
+
+	// 占用清单必须先列出来并检查错误。列失败时返回空清单会被 Planner 当成
+	// 「0 占用」判够，然后真的去建 Pod —— 多建的那些抢不到显存，整批 Pending。
+	allPods, err := r.listPods(ctx, cr)
+	if err != nil {
+		return capacity.Plan{}, nil, err
+	}
+
 	plan := r.Capacity.Plan(capacity.PlanRequest{
 		Mode:          req.mode,
 		TargetRelease: req.targetRelease,
 		ReleaseToFree: req.releaseToFree,
 		MemoryBytes:   cr.Spec.ModelMemoryBytes,
 		PendingCount:  req.pending,
-		Occupants:     r.occupants(cr, r.listPods(ctx, cr)),
+		Occupants:     r.occupants(cr, allPods),
 		Nodes:         nodes,
 	})
 	return plan, nodes, nil
@@ -1036,7 +1048,11 @@ func (r *Reconciler) repairPodLabels(
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) error {
 	pm := r.podsFor(cr)
-	pods := r.listPods(ctx, cr)
+	pods, err := r.listPods(ctx, cr)
+	if err != nil {
+		r.logError(ctx, cr, err, "列出 Pod 失败")
+		return nil
+	}
 
 	for i := range pods.Items {
 		p := &pods.Items[i]
@@ -1089,7 +1105,11 @@ func (r *Reconciler) cleanupStateMaps(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) error {
-	pods := r.listPods(ctx, cr)
+	pods, err := r.listPods(ctx, cr)
+	if err != nil {
+		r.logError(ctx, cr, err, "列出 Pod 失败")
+		return nil
+	}
 
 	slots := make(map[string]struct{}, len(pods.Items))
 	releases := make(map[string]struct{}, len(pods.Items))

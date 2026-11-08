@@ -392,7 +392,14 @@ func (r *Reconciler) noPodsForRelease(ctx context.Context, cr *v1alpha1.ModelRol
 	if release == "" {
 		return true
 	}
-	pods := r.listPods(ctx, cr)
+	pods, err := r.listPods(ctx, cr)
+	if err != nil {
+		// 读不到就按「还有 Pod」处理：这个函数的 false 会让调用方认为旧 release
+		// 已被缩掉、进而走重建分支（Failed→Rebuilding / 4.5 第三支）。
+		// 判错的代价是去重建一个其实还在跑的旧版本，比「多等一轮」严重得多。
+		r.logError(ctx, cr, err, "列出 Pod 失败，保守认为旧 release 仍有副本")
+		return false
+	}
 	for i := range pods.Items {
 		if pods.Items[i].Labels[v1alpha1.LabelRelease] == release {
 			return false

@@ -603,8 +603,20 @@ func (r *Reconciler) runWarming(
 	}
 
 	if !warmupComplete(pods, state, cr.Spec.WarmupCountOrDefault()) {
-		// 5.2：一轮只发一波，发完 RequeueAfter 3 秒。预热条数在涨就算有进展。
-		return ReconcileResult{Requeue: true, AfterSeconds: warmupWaveSeconds, Progressed: true}, nil
+		// 5.2：一轮只发一波，发完 RequeueAfter 3 秒。
+		//
+		// Progressed 必须看「预热条数有没有真的涨」，不能无条件写 true。
+		// 无条件 true 会让 3.3 每轮都判「有进展」，于是「预热一直发不出去」
+		// （PodIP 还没分配、CNI 故障、请求全超时）永远不会进超时出口，
+		// 对象在 Warming 上无限热循环 —— envtest 里实际撞到过。
+		//
+		// 真正在涨的情况已经在上面的 markProgress 里推进过 lastProgressAt 了，
+		// 这里的 Progressed 只用于让本轮末尾再确认一次。
+		return ReconcileResult{
+			Requeue:      true,
+			AfterSeconds: warmupWaveSeconds,
+			Progressed:   warmupSentTotal(state) > sentBefore,
+		}, nil
 	}
 
 	if cr.Status.StableRevision == "" {
@@ -912,6 +924,23 @@ func (r *Reconciler) runRollingBack(
 
 	replicas := replicasOf(cr)
 	oldPods := r.livePodsOfRelease(ctx, cr, stableRev.Release)
+
+	// 旧 Pod 全在 terminating 时**等**，不缩 canary 也不重建。
+	//
+	// 这支之前漏了：livePodsOfRelease 排除 terminating，于是「旧 Pod 只剩 terminating」
+	// 会被判成「已删」，直接走第三支 —— 缩掉 canary（唯一在服务的版本）+ 立刻重建旧版本。
+	// 但 terminating 的 Pod 还没释放显存，重建出来的旧 Pod 抢不到卡会一直 Pending，
+	// 而 canary 已经被缩了，等于自己制造一次断流。
+	//
+	// rollback.Classify 的口径是对的（exists 含 terminating → OldNotReady → 不缩 canary），
+	// 这里按同一口径统一。等它们真的从列表消失，下一轮自然进第三支。
+	if len(oldPods) == 0 {
+		if hasTerminatingPods(r.podsOfRelease(ctx, cr, stableRev.Release)) {
+			r.logInfo(ctx, cr, "旧版本 Pod 正在终止，等它消失后再决定回滚分支",
+				"release", stableRev.Release)
+			return ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
+		}
+	}
 
 	if len(oldPods) == 0 {
 		// 第三支：旧 Pod 已被删。先按 release 模式预检，装不下直接 Failed（canary 继续服务）。
@@ -1482,6 +1511,20 @@ func (r *Reconciler) detectCrashLoop(
 			key, window, restarts-snapshot.Count, restarts)
 	}
 	return ""
+}
+
+// hasTerminatingPods 判断这批 Pod 里有没有正在终止的（deletionTimestamp 非空）。
+//
+// 和 pendingExists 不是一回事：pendingExists 看的是 Pod 的 Phase 是 Pending（等调度），
+// 这里看的是「已经被删、但还没从列表里消失」。回滚分支判定要的是后者 ——
+// terminating 的 Pod 还占着显存，不能当成「已删」去重建。
+func hasTerminatingPods(pods []*corev1.Pod) bool {
+	for _, p := range pods {
+		if p.DeletionTimestamp != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // pendingExists 判断有没有 Pod 还在 Pending（5.1：Pending 超时要重算容量）。

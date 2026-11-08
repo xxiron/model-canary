@@ -523,23 +523,19 @@ func TestPendingRecalcDecidesCapacity(t *testing.T) {
 		}
 
 		after := f.get()
-		// 5.1 末段要求这里「首次部署置 Failed、换版本转 RollingBack」。实际看到的却是
-		// phase 原地不动、只写了 phaseReason：StateMachine 的 CapacityEvent 分支只在
-		// Preflight / Rebuilding 生效（nextOnCapacity 开头就把其它阶段原样返回），
-		// 从 ScaleOut 发过来的 CapacityEvent 是一次空操作。
+		// 5.1 末段：重算仍不够时不再走 capacityPolicy，直接按失败处理——
+		// 首部署置 Failed，换版本转 RollingBack。本用例是首部署（stableRevision 为空）。
 		//
-		// 后果：一次「重算后确认装不下」的发布不会立刻失败，要一直等到
-		// deployDeadlineSeconds（首部署 1800 秒）/ rolloutTimeoutSeconds 才由超时接管；
-		// 换版本时旧版本就在这段时间里停在 rollbackReplicas 上。
-		//
-		// 本断言固定当前（有缺陷的）行为；修好 nextOnCapacity 之后它会失败，
-		// 届时把期望改成 PhaseFailed / PhaseRollingBack。
-		if after.Status.Phase != v1alpha1.PhaseScaleOut {
-			t.Fatalf("phase = %q；若已修好 nextOnCapacity 的 ScaleOut 分支，请把这里的期望改成 "+
-				"Failed（首部署）/ RollingBack（换版本）", after.Status.Phase)
+		// 这条之前是空操作：nextOnCapacity 开头就把非 Preflight 的阶段原样返回，
+		// 于是 phase 一动不动，只写了个 phaseReason。一次「确认装不下」的发布要
+		// 干等到 deployDeadlineSeconds(1800s) 才被超时接管；换版本时旧版本还会
+		// 一直停在 rollbackReplicas 上。
+		if after.Status.Phase != v1alpha1.PhaseFailed {
+			t.Fatalf("phase = %q，首部署重算仍不够必须直接 Failed（5.1 末段），"+
+				"不能只写 phaseReason 干等超时", after.Status.Phase)
 		}
 		if after.Status.PhaseReason != v1alpha1.ReasonCapacityInsufficient {
-			t.Fatalf("phaseReason = %q，至少要把原因写成 CapacityInsufficient", after.Status.PhaseReason)
+			t.Fatalf("phaseReason = %q，应为 CapacityInsufficient", after.Status.PhaseReason)
 		}
 	})
 }

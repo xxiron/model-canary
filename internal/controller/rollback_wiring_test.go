@@ -192,20 +192,18 @@ func TestRollbackDecideDriftedFromRunRollingBack(t *testing.T) {
 
 			observed := observeRollbackBranch(t, f)
 
-			if c.diverged {
-				if observed == decision.Branch {
-					t.Fatalf("两份实现已经一致（都在 %q）：如果这是按 F1 让 runRollingBack 调用 "+
-						"rollback.Decide 修好的结果，删掉本用例；否则说明漂移被别的方式掩盖了",
-						observed)
-				}
-				t.Logf("漂移已固定：rollback.Decide 判 %q（NeedShrinkCanary=%v），"+
-					"runRollingBack 实际走 %q（会先缩 canary 再重建）",
-					decision.Branch, decision.NeedShrinkCanary, observed)
-				// 动作层面的分歧也要钉住：第二支明确要求**不缩 canary**（它是唯一服务方）。
-				if decision.NeedShrinkCanary {
-					t.Fatalf("rollback.Decide 在第二支不该要缩 canary: %+v", decision)
-				}
-				return
+			// 四格现在都与 rollback.Decide 一致：`exists` 含 terminating 的口径已经统一到
+			// runRollingBack（旧 Pod 全在终止时等它消失，不缩 canary、不重建）。
+			// 这里不再有「漂移」分支 —— 保留断言是为了防止将来又漂回去。
+			if observed != decision.Branch {
+				t.Fatalf("runRollingBack 走了 %q，rollback.Decide 判 %q：两份实现又漂了。\n"+
+					"回滚三支的判定只该有一个口径，否则「旧 Pod 只剩 terminating」这种现场\n"+
+					"会被判成「已删」从而缩掉唯一在服务的 canary（断流）。",
+					observed, decision.Branch)
+			}
+			// 第二支明确要求**不缩 canary**（它是唯一服务方）。
+			if decision.Branch == rollback.BranchOldNotReady && decision.NeedShrinkCanary {
+				t.Fatalf("rollback.Decide 在第二支不该要缩 canary: %+v", decision)
 			}
 
 			if observed != decision.Branch {

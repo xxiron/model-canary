@@ -251,6 +251,24 @@ func nextOnCapacity(from v1alpha1.Phase, ev CapacityEvent) (v1alpha1.Phase, erro
 		return v1alpha1.PhaseFailed, nil
 	}
 
+	// ScaleOut 阶段的容量事件来自 Pending 超时重算（详细设计 5.1 末段）。
+	//
+	// 重算仍不够时**不再走 capacityPolicy**：ScaleOut 已经是发布中途，缩旧版本要重走一遍
+	// 释放显存的流程，状态机会绕回去。直接按失败处理：首部署 Failed，换版本 RollingBack。
+	//
+	// 这条如果写成「原样返回」，transition 只会写个 phaseReason，phase 一动不动 ——
+	// 确认装不下的发布会一直干等到 deployDeadline(1800s) 或 rolloutTimeout(3600s)
+	// 才被超时接管，换版本期间旧版本还一直停在 rollbackReplicas。
+	if from == v1alpha1.PhaseScaleOut {
+		if ev.Sufficient {
+			return from, nil
+		}
+		if ev.FirstDeploy {
+			return v1alpha1.PhaseFailed, nil
+		}
+		return v1alpha1.PhaseRollingBack, nil
+	}
+
 	if from != v1alpha1.PhasePreflight {
 		return from, nil
 	}

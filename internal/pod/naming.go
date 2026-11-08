@@ -20,7 +20,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -69,16 +68,6 @@ func SlotOf(p *corev1.Pod) (v1alpha1.Slot, bool) {
 		return v1alpha1.Slot{}, false
 	}
 	return v1alpha1.Slot{Release: rel, Index: int32(idx)}, true
-}
-
-// SortedKeys 返回 map 的有序键，规范化序列化和日志输出都要用。
-func SortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 const shortHashLen = 12

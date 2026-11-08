@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"sort"
 
 	corev1 "k8s.io/api/core/v1"
 )
@@ -121,11 +120,4 @@ func isMissing(v any) bool {
 	default:
 		return false
 	}
-}
-
-// sortStrings 返回副本，避免调用方共享切片被排序影响。
-func sortStrings(in []string) []string {
-	out := append([]string(nil), in...)
-	sort.Strings(out)
-	return out
 }

@@ -18,10 +18,7 @@ package controller
 
 import (
 	"context"
-	"errors"
 
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -381,8 +378,4 @@ func shortDigest(d string) string {
 	return d[:12]
 }
 
-// errNotFound 便于调用方统一判断。
-func errNotFound(err error) bool { return apierrors.IsNotFound(err) }
 
-var _ = corev1.Pod{}
-var _ = errors.Is

@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
 )
 
 // Branch 是回滚的三种状态分支（详细设计 4.5）。
@@ -145,14 +144,4 @@ func Decide(exists, ready int32, precheckOK bool) (Decision, error) {
 // ErrCapacityInsufficient 表示回滚重建时的容量预检不通过。
 var ErrCapacityInsufficient = fmt.Errorf("capacity insufficient for rollback rebuild")
 
-// planRequestForRebuild 说明第三支预检的两个参数（给调用方用，不在这里执行）。
-//
-// 详细设计 5.1 末段：4.5 重建时 targetRelease = stableRelease、releaseToFree = activeRelease，
-// 旧 Pod 已经删掉，所以 pendingCount 等于 replicas。这里只做说明，避免调用方填错。
-func planRequestForRebuild(cr *v1alpha1.ModelRollout) (targetRelease, releaseToFree string, pending int32) {
-	return cr.Status.StableRelease, cr.Status.ActiveRelease, cr.Spec.Replicas
-}
-
-// 让 planRequestForRebuild 不被当成死代码（它只用于文档化）。
-var _ = planRequestForRebuild
 var _ = context.Background

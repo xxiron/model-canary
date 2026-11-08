@@ -60,20 +60,6 @@ func (r *Reconciler) listPods(ctx context.Context, cr *v1alpha1.ModelRollout) (*
 	return pods, nil
 }
 
-// podsByRelease 按 release 分组。
-func podsByRelease(pods *corev1.PodList) map[string][]*corev1.Pod {
-	out := map[string][]*corev1.Pod{}
-	for i := range pods.Items {
-		p := &pods.Items[i]
-		rel := p.Labels[v1alpha1.LabelRelease]
-		if rel == "" {
-			rel = "<unknown>"
-		}
-		out[rel] = append(out[rel], p)
-	}
-	return out
-}
-
 // ---- 加载窗口与目标 release（3.3 的「有进展」、4.1 的僵死重建排除）----
 
 // containerStillLoading 判断 Pod 是否处在 5.2 的加载窗口内：
@@ -338,11 +324,6 @@ func stableFingerprint(revision string, raw *runtime.RawExtension) (string, erro
 // metav1Now 把 time.Time 转成 *metav1.Time。
 func metav1Now(t time.Time) metav1.Time {
 	return metav1.NewTime(t)
-}
-
-// isZeroTime 判断 metav1.Time 是否零值。
-func isZeroTime(t *metav1.Time) bool {
-	return t == nil || t.IsZero()
 }
 
 // parsePositiveInt64 解析正整数标签值。非数字、负数、0 都算非法。

@@ -19,10 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
-	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/sjx/model-rollout/api/v1alpha1"
@@ -431,6 +428,3 @@ func (r *Reconciler) nodeSnapshotChanged(ctx context.Context, cr *v1alpha1.Model
 
 // ---- 其它小工具 ----
 
-var _ = types.NamespacedName{}
-var _ = apierrors.IsNotFound
-var _ = time.Now

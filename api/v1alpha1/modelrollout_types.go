@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -372,10 +371,6 @@ type ModelRolloutStatus struct {
 	WarmupSent map[string]WarmupState `json:"warmupSent,omitempty"`
 }
 
-// MemoryBytesQuantity 把 ModelMemoryBytes 转成 Quantity，便于和节点显存标签比较。
-func (s *ModelRolloutSpec) MemoryBytesQuantity() resource.Quantity {
-	return *resource.NewQuantity(s.ModelMemoryBytes, resource.BinarySI)
-}
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

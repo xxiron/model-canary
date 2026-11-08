@@ -484,7 +484,9 @@ func (r *Reconciler) runManualRollback(
 		return ReconcileResult{}, err
 	}
 	if verdict.Exempted {
-		r.applyExemption(ctx, cr, now)
+		if err := r.applyExemption(ctx, cr, now); err != nil {
+		return ReconcileResult{}, err
+	}
 		return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 	}
 	if verdict.TimedOut {

@@ -130,7 +130,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// ---- 末尾统一刷新 lastReconcileAt ----
 	// 读写时机固定：本轮开头读上一轮写下的值判豁免，本轮结尾统一写当前时刻。
 	// 开头就写的话 now 减它恒为 0，豁免永远触发不了（详细设计 3.3）。
-	r.touchLastReconcile(ctx, cr, result)
+	if terr := r.touchLastReconcile(ctx, cr, result); terr != nil {
+		// 末尾写失败不能让整轮结果丢掉（副作用已经做过了），
+		// 但必须计入错误预算：写不进去下一轮会重复判定。
+		result = r.classifyError(ctx, cr, terr, result)
+	}
 
 	log.V(1).Info("Reconciled", "path", result.AfterSeconds, "progressed", result.Progressed)
 	return result.Result(), nil
@@ -175,7 +179,9 @@ func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.Model
 	}
 	if verdict.Exempted {
 		// 排队豁免：推进 lastProgressAt 并把 reconcileSkips 加一（详细设计 3.3）。
-		r.applyExemption(ctx, cr, now)
+		if err := r.applyExemption(ctx, cr, now); err != nil {
+			return ReconcileResult{}, err
+		}
 		return ReconcileResult{Requeue: true, AfterSeconds: int32(modelrolloutv1alpha1.DefaultSteadyStateIntervalSeconds)}, nil
 	}
 	if verdict.TimedOut {

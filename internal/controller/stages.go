@@ -347,15 +347,33 @@ func isClientError(err error) bool {
 		apierrors.IsInvalid(err) || apierrors.IsAlreadyExists(err)
 }
 
+// patchLastReconcileAt 只写 lastReconcileAt 和 observedGeneration，不动任何基准。
+// 用在「读不到本轮结束时的 status」这个分支上：基准宁可不刷，也不能按入口视图刷错。
+func (r *Reconciler) patchLastReconcileAt(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+	now time.Time,
+) error {
+	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		mt := metav1.NewTime(now)
+		st.LastReconcileAt = &mt
+		st.ObservedGeneration = cr.Generation
+	})
+}
+
 // ---- 3.3 的排队豁免与末尾写 lastReconcileAt ----
 
 // applyExemption 处理排队豁免：把 lastProgressAt 推到现在，reconcileSkips 加一（详细设计 3.3）。
+//
+// 写失败必须向上返回：豁免的全部作用就是把 lastProgressAt 往前推、把 skips 加上去。
+// 写不进去等于这一轮豁免没发生，下一轮会照样判超时；而调用方如果当成功处理，
+// 就会跳过本该重试的动作，症状是「超时提前触发」且现场查不到痕迹。
 func (r *Reconciler) applyExemption(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 	now time.Time,
-) {
-	_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+) error {
+	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 		mt := metav1.NewTime(now)
 		st.LastProgressAt = &mt
 		st.ReconcileSkips++
@@ -394,16 +412,25 @@ func (r *Reconciler) touchLastReconcile(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 	result ReconcileResult,
-) {
+) error {
 	now := r.now()
 
 	// 4.1 末段：Pod 标签一致性修复是每轮都做的通用动作，不只在稳态跑。
-	_ = r.repairPodLabels(ctx, cr)
+	// 失败只记日志：它是自愈动作，失败不影响本轮结论，下一轮还会再试。
+	if err := r.repairPodLabels(ctx, cr); err != nil {
+		r.logError(ctx, cr, err, "修复 Pod 标签失败")
+	}
 
-	// 本轮结束时的 status 才是刷新基准的依据；读不到就按入口视图算。
+	// 本轮结束时的 status 才是刷新基准的依据。
+	//
+	// 读失败时**不能**退回入口视图：baselinePlanFor 靠「阶段是否变化」决定刷不刷，
+	// 两者相同时会命中默认分支把三个基准全刷一遍，于是 abort / ScaleIn 中断退回
+	// 那一轮的保护被绕过，用户改的新 spec 被静默吞掉（症状是「改了 spec 控制器一直不动」，
+	// 且没有任何错误日志）。读不到就当「本轮不刷」。
 	fresh, err := r.Status.Get(ctx, client.ObjectKeyFromObject(cr))
 	if err != nil {
-		fresh = cr
+		r.logError(ctx, cr, err, "重读 ModelRollout 失败，本轮跳过基准刷新")
+		return r.patchLastReconcileAt(ctx, cr, now)
 	}
 	plan := r.baselinePlanFor(cr, fresh)
 	if suppressedByDegraded(fresh) {
@@ -419,7 +446,7 @@ func (r *Reconciler) touchLastReconcile(
 		}
 	}
 
-	_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	err = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 		mt := metav1.NewTime(now)
 		st.LastReconcileAt = &mt
 		st.ObservedGeneration = cr.Generation
@@ -443,9 +470,17 @@ func (r *Reconciler) touchLastReconcile(
 			st.ObservedRetry = cr.Annotations[modelrolloutv1alpha1.AnnotationRetry]
 		}
 	})
+	if err != nil {
+		return err
+	}
 
 	// 12.2 / 5.2 末段：把当前没有 Pod 的位置从三个 Map 里删掉。
-	_ = r.cleanupStateMaps(ctx, cr)
+	// 它只影响 status 的体积，失败不该让整轮结论作废，但要留下痕迹——
+	// 清不掉的 Map 会随重建一直变大，最终撞上 etcd 的单对象大小上限。
+	if cerr := r.cleanupStateMaps(ctx, cr); cerr != nil {
+		r.logError(ctx, cr, cerr, "清理 status 里的过期位置失败")
+	}
+	return nil
 }
 
 // baselinePlan 描述一轮结束时三个基准各刷不刷（详细设计 12.7 的表格与例外）。

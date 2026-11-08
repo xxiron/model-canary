@@ -33,7 +33,6 @@ import (
 	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
 	"github.com/sjx/model-rollout/internal/capacity"
 	"github.com/sjx/model-rollout/internal/pod"
-	"github.com/sjx/model-rollout/internal/traffic"
 )
 
 // ---- 稳态六件事（4.1 末段、12.4、12.6）----
@@ -774,19 +773,12 @@ func (r *Reconciler) runFailed(
 			}
 			return ReconcileResult{}, err
 		}
-		tm := r.trafficFor(cr)
-		delay := time.Duration(cr.Spec.TrafficShiftDelaySeconds) * time.Second
-		waitErr := tm.WaitPropagation(ctx, cr, delay)
-		var pending *traffic.PropagationPendingError
-		if errors.As(waitErr, &pending) {
-			return ReconcileResult{
-				Requeue:      true,
-				AfterSeconds: int32(pending.RequeueAfter() / time.Second),
-			}, nil
-		}
-		if waitErr != nil {
-			return ReconcileResult{}, waitErr
-		}
+	// 等 kube-proxy 传播（4.3）。没等够不是失败，是「下一轮再来」。
+	if res, waiting, werr := r.awaitPropagation(ctx, cr); werr != nil {
+	return ReconcileResult{}, werr
+	} else if waiting {
+	return res, nil
+	}
 		if err := r.settleInterruptWindow(ctx, cr); err != nil {
 			return ReconcileResult{}, err
 		}

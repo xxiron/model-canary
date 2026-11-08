@@ -45,6 +45,7 @@ import (
 	"github.com/sjx/model-rollout/internal/capacity"
 	"github.com/sjx/model-rollout/internal/clock"
 	"github.com/sjx/model-rollout/internal/pod"
+	"github.com/sjx/model-rollout/internal/traffic"
 )
 
 // 本轮算出来的几个「下次时间」（详细设计 12.6）。同一轮里取最小值，用 mergeRequeue。
@@ -1195,4 +1196,37 @@ func keyOf(cr *modelrolloutv1alpha1.ModelRollout) types.NamespacedName {
 func timePtrFrom(t time.Time) *metav1.Time {
 	mt := metav1.NewTime(t)
 	return &mt
+}
+
+// awaitPropagation 等 kube-proxy 的转发规则收敛（详细设计 4.3）。
+//
+// 起点是 status.selectorSwitchedAt（已持久化），不是内存计时：控制器中途重启会重读这个值
+// 继续等，不会把等待窗口重置掉。
+//
+// 三个返回值：
+//   - waiting=true：还没等够，调用方应直接把 res 当作本轮结果返回（带 RequeueAfter）；
+//   - err != nil：真的出错（读 Service/CR 失败之类），调用方按 8.1 处理；
+//   - 都为空：等够了，调用方继续做 EndpointSlice 断言。
+//
+// 为什么单独抽出来：四处调用（TrafficShift、Rebuilding 切回、回滚切回、失败保留切回）
+// 原来是同一段 13 行的复制粘贴。它们的语义完全一致，任何一处改动漏了同步都会造成
+// 「某条回滚路径等不够传播延迟就断言」这种很难发现的 bug。
+func (r *Reconciler) awaitPropagation(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+) (ReconcileResult, bool, error) {
+	delay := time.Duration(cr.Spec.TrafficShiftDelaySeconds) * time.Second
+	err := r.trafficFor(cr).WaitPropagation(ctx, cr, delay)
+
+	var pending *traffic.PropagationPendingError
+	if errors.As(err, &pending) {
+		return ReconcileResult{
+			Requeue:      true,
+			AfterSeconds: int32(pending.RequeueAfter() / time.Second),
+		}, true, nil
+	}
+	if err != nil {
+		return ReconcileResult{}, false, err
+	}
+	return ReconcileResult{}, false, nil
 }

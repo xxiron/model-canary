@@ -660,22 +660,16 @@ func (r *Reconciler) runTrafficShift(
 	}
 
 	// 2. 等传播延迟。等待的起点是 status.selectorSwitchedAt，不靠内存计时（4.3）。
-	tm := r.trafficFor(cr)
-	delay := time.Duration(cr.Spec.TrafficShiftDelaySeconds) * time.Second
-	waitErr := tm.WaitPropagation(ctx, cr, delay)
-	var pending *traffic.PropagationPendingError
-	if errors.As(waitErr, &pending) {
-		return ReconcileResult{
-			Requeue:      true,
-			AfterSeconds: int32(pending.RequeueAfter() / time.Second),
-		}, nil
-	}
-	if waitErr != nil {
-		return ReconcileResult{}, waitErr
+	// 等 kube-proxy 传播（4.3）。没等够不是失败，是「下一轮再来」。
+	if res, waiting, werr := r.awaitPropagation(ctx, cr); werr != nil {
+		return ReconcileResult{}, werr
+	} else if waiting {
+		return res, nil
 	}
 
 	// 3. 断言 EndpointSlice：数量对不上说明 selector 写错、标签不匹配或端口解析错（4.3）。
 	ready := readyCount(r.livePodsOfRelease(ctx, cr, rev.Release))
+		tm := r.trafficFor(cr)
 	if err := tm.AssertEndpoints(ctx, cr, rev.Release, ready); err != nil {
 		var assertion *traffic.EndpointAssertionError
 		if errors.As(err, &assertion) {
@@ -1003,18 +997,11 @@ func (r *Reconciler) runRollingBack(
 	}
 
 	// 切回之后仍要等够传播延迟，否则未收敛的节点还在往已删的 canary 转发（4.5）。
-	tm := r.trafficFor(cr)
-	delay := time.Duration(cr.Spec.TrafficShiftDelaySeconds) * time.Second
-	waitErr := tm.WaitPropagation(ctx, cr, delay)
-	var pending *traffic.PropagationPendingError
-	if errors.As(waitErr, &pending) {
-		return ReconcileResult{
-			Requeue:      true,
-			AfterSeconds: int32(pending.RequeueAfter() / time.Second),
-		}, nil
-	}
-	if waitErr != nil {
-		return ReconcileResult{}, waitErr
+	// 等 kube-proxy 传播（4.3）。没等够不是失败，是「下一轮再来」。
+	if res, waiting, werr := r.awaitPropagation(ctx, cr); werr != nil {
+		return ReconcileResult{}, werr
+	} else if waiting {
+		return res, nil
 	}
 
 	// selector 已经切回并收敛：中断窗口结账（4.5 末段）。
@@ -1128,18 +1115,11 @@ func (r *Reconciler) runRebuilding(
 		return ReconcileResult{}, err
 	}
 
-	tm := r.trafficFor(cr)
-	delay := time.Duration(cr.Spec.TrafficShiftDelaySeconds) * time.Second
-	waitErr := tm.WaitPropagation(ctx, cr, delay)
-	var pending *traffic.PropagationPendingError
-	if errors.As(waitErr, &pending) {
-		return ReconcileResult{
-			Requeue:      true,
-			AfterSeconds: int32(pending.RequeueAfter() / time.Second),
-		}, nil
-	}
-	if waitErr != nil {
-		return ReconcileResult{}, waitErr
+	// 等 kube-proxy 传播（4.3）。没等够不是失败，是「下一轮再来」。
+	if res, waiting, werr := r.awaitPropagation(ctx, cr); werr != nil {
+		return ReconcileResult{}, werr
+	} else if waiting {
+		return res, nil
 	}
 	if err := r.settleInterruptWindow(ctx, cr); err != nil {
 		return ReconcileResult{}, err

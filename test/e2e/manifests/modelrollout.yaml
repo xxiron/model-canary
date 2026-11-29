@@ -1,0 +1,78 @@
+# e2e 用的 ModelRollout。
+#
+# 模板里跑的是 test/e2e/fakemodel：OpenAI 兼容 + vllm:time_to_first_token_seconds
+# 直方图，不碰 GPU。整份 CR 的时序参数都按「几分钟内看到完整一轮发布」缩放：
+# loadTimeoutSeconds=60、deployDeadlineSeconds=600、观察期 90 秒（下限）。
+apiVersion: modelrollout.model-rollout.io/v1alpha1
+kind: ModelRollout
+metadata:
+  name: fake-qwen
+  namespace: llm
+spec:
+  replicas: 2
+  revision: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+  modelMemoryBytes: 4294967296 # 4GiB，节点 32GiB / 4 卡 = 每卡 8GiB
+  capacityPolicy: fail
+  conflictPolicy: abort
+  rollbackReplicas: 1
+  servicePort: 8000
+
+  # 容器起来 3 秒后开始探测。假模型前 20 秒返回 503，模拟权重加载：
+  # 这段失败会攒 probeFailStreak，但 loadTimeoutSeconds(60) 没到就不该重建。
+  probeInitialDelaySeconds: 3
+  loadTimeoutSeconds: 60
+  deployDeadlineSeconds: 600
+  progressDeadlineSeconds: 600
+  rolloutTimeoutSeconds: 1800
+  pendingTimeoutSeconds: 60
+  notReadyTimeoutSeconds: 120
+  maxRebuildAttempts: 2
+
+  readinessPath: /v1/chat/completions
+  readinessTTFTMillis: 2000
+  trafficShiftDelaySeconds: 5
+  autoRollback: true
+  warmupCount: 4
+  failedTTLSeconds: 600
+
+  analysis:
+    duration: 90
+    failureThreshold: 3
+    metrics:
+      - name: vllm:time_to_first_token_seconds
+        unit: ms
+        threshold: 2000
+        quantilePercent: 95
+
+  template:
+    metadata:
+      labels:
+        app: fake-vllm
+    spec:
+      containers:
+        - name: vllm
+          image: model-rollout/fake-model:1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: LOAD_SECONDS
+              value: "20"
+            - name: TOKEN_DELAY_MS
+              value: "150"
+            - name: SYNTH_TTFT_MS
+              value: "400"
+            - name: SYNTH_INTERVAL_MS
+              value: "200"
+          # 显式写 preStop：镜像基于 scratch，没有 /bin/sh，
+          # 不写的话 webhook 会注入 "/bin/sh -c sleep 5"。
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/fakemodel", "prestop"]
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+            requests:
+              nvidia.com/gpu: 1

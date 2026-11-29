@@ -22,8 +22,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/clock"
 )
 
 // CheckTimeout 是详细设计 3.3 的实现。它的判定顺序是死的，测试要逐条钉住。

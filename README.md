@@ -71,7 +71,7 @@ signalProcess redeclared in this block
 export PATH=/usr/local/go/bin:$PATH
 export GOPROXY=https://goproxy.cn,direct
 go run sigs.k8s.io/kubebuilder/v4@v4.16.0 init \
-  --domain model-rollout.io --repo github.com/sjx/model-rollout \
+  --domain model-rollout.io --repo github.com/xxiron/model-rollout \
   --project-name model-rollout --license apache2
 go run sigs.k8s.io/kubebuilder/v4@v4.16.0 create api --group modelrollout --version v1alpha1 --kind ModelRollout --resource
 go run sigs.k8s.io/kubebuilder/v4@v4.16.0 create webhook --group modelrollout --version v1alpha1 --kind ModelRollout --defaulting --programmatic-validation

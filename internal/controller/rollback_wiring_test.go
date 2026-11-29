@@ -40,9 +40,9 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/rollback"
-	"github.com/sjx/model-rollout/internal/traffic"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/rollback"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // rollingBackFixture 把 CR 摆到 4.5 的回滚现场：selector 已经指向 canary、canary 有 1 个

@@ -19,7 +19,7 @@ package pod
 import (
 	"testing"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // 这三个是详细设计 2.3 / 2.4 / 12.3 的命名与哈希规则，纯函数，不需要集群。

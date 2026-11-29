@@ -28,8 +28,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/traffic"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // ---- 夹具补充 ----

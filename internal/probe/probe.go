@@ -29,7 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // 判定阈值都是设计文档写死的数，不做成配置（详细设计 5.2、8.2）：

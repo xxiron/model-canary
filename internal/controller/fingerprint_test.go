@@ -25,7 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // spec 指纹是详细设计 12.3 的第一套哈希，只覆盖 revision 和 template 两个字段。

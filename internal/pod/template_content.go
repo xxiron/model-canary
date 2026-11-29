@@ -17,7 +17,7 @@ limitations under the License.
 package pod
 
 import (
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 
 	corev1 "k8s.io/api/core/v1"
 )

@@ -21,12 +21,12 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/sjx/model-rollout/internal/analyze"
-	"github.com/sjx/model-rollout/internal/clock"
-	"github.com/sjx/model-rollout/internal/pod"
-	"github.com/sjx/model-rollout/internal/probe"
-	"github.com/sjx/model-rollout/internal/rollback"
-	"github.com/sjx/model-rollout/internal/traffic"
+	"github.com/xxiron/model-rollout/internal/analyze"
+	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-rollout/internal/probe"
+	"github.com/xxiron/model-rollout/internal/rollback"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // Path 是 Reconciler 内部的路由结论，不进 status（详细设计 6.1）。

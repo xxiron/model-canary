@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // CR2 #11：AppendHistory 必须幂等。

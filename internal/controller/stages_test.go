@@ -42,12 +42,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/analyze"
-	"github.com/sjx/model-rollout/internal/capacity"
-	"github.com/sjx/model-rollout/internal/clock"
-	"github.com/sjx/model-rollout/internal/pod"
-	"github.com/sjx/model-rollout/internal/traffic"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/analyze"
+	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // discardAnalyzer 造 5.3 的「这个点丢弃」现场（首个采样点 / histogram 回退）。

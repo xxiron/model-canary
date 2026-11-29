@@ -26,9 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/capacity"
-	"github.com/sjx/model-rollout/internal/pod"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-rollout/internal/pod"
 )
 
 // 本文件放 Reconciler 各阶段共用的查询与工具函数。

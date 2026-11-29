@@ -41,11 +41,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/capacity"
-	"github.com/sjx/model-rollout/internal/clock"
-	"github.com/sjx/model-rollout/internal/pod"
-	"github.com/sjx/model-rollout/internal/traffic"
+	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // 本轮算出来的几个「下次时间」（详细设计 12.6）。同一轮里取最小值，用 mergeRequeue。

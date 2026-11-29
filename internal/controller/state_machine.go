@@ -20,7 +20,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // TransitionRejected 表示迁移表拒绝这次迁移。调用方按「只发 Event 不改 phase」处理

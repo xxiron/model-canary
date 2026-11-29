@@ -1,4 +1,4 @@
-module github.com/sjx/model-rollout
+module github.com/xxiron/model-rollout
 
 go 1.26.0
 

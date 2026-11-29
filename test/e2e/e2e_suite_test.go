@@ -28,7 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/sjx/model-rollout/test/utils"
+	"github.com/xxiron/model-rollout/test/utils"
 )
 
 var (

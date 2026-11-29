@@ -16,7 +16,7 @@ limitations under the License.
 
 package controller
 
-import "github.com/sjx/model-rollout/api/v1alpha1"
+import "github.com/xxiron/model-rollout/api/v1alpha1"
 
 // 本文件是详细设计 3.2 迁移表的唯一实现位置。
 //

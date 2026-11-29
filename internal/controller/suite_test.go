@@ -34,13 +34,13 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/analyze"
-	"github.com/sjx/model-rollout/internal/capacity"
-	"github.com/sjx/model-rollout/internal/clock"
-	"github.com/sjx/model-rollout/internal/pod"
-	"github.com/sjx/model-rollout/internal/probe"
-	"github.com/sjx/model-rollout/internal/traffic"
+	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/analyze"
+	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-rollout/internal/probe"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // 这个套件跑 envtest：一个真实的 apiserver + etcd，没有 kubelet、没有 CNI。

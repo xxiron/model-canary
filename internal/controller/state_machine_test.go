@@ -20,7 +20,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // 状态机是详细设计 3.2 迁移表的唯一实现。这张表是 phase 的唯一写入口，

@@ -31,8 +31,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/clock"
 )
 
 // defaultMetricsTimeout 是单次拉 /metrics 的默认超时。

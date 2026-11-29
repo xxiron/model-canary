@@ -29,7 +29,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
+	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // 本文件实现详细设计第 7 节的事件源与 predicate。

@@ -39,7 +39,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
+	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 

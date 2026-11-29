@@ -27,14 +27,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/analyze"
-	"github.com/sjx/model-rollout/internal/capacity"
-	"github.com/sjx/model-rollout/internal/clock"
-	"github.com/sjx/model-rollout/internal/pod"
-	"github.com/sjx/model-rollout/internal/probe"
-	"github.com/sjx/model-rollout/internal/rollback"
-	"github.com/sjx/model-rollout/internal/traffic"
+	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/analyze"
+	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-rollout/internal/probe"
+	"github.com/xxiron/model-rollout/internal/rollback"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // Reconciler 是 ModelRollout 的协调器（详细设计 6.1 的类图）。

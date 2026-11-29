@@ -30,9 +30,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/capacity"
-	"github.com/sjx/model-rollout/internal/pod"
+	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-rollout/internal/pod"
 )
 
 // ---- 稳态六件事（4.1 末段、12.4、12.6）----

@@ -31,10 +31,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
-	"github.com/sjx/model-rollout/internal/capacity"
-	"github.com/sjx/model-rollout/internal/pod"
-	"github.com/sjx/model-rollout/internal/traffic"
+	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
 // errServiceConflict 是内部信号：同名 Service 不归本 CR 管，已经置 Failed 并发过 Event。

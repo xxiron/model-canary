@@ -19,7 +19,7 @@ package capacity
 import (
 	"testing"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 const gib = int64(1) << 30

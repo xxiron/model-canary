@@ -19,7 +19,7 @@ package capacity
 import (
 	"sort"
 
-	"github.com/sjx/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
 // Mode 是容量计算的调用场景（详细设计 5.1）。

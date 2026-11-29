@@ -58,7 +58,7 @@ func (r *Reconciler) runIdle(
 		return ReconcileResult{}, err
 	}
 	if collided {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRevisionCollision,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRevisionCollision,
 			"release 短哈希撞车：同一个 release 上出现两个不同的 (revision-full, template-hash) 组合，需人工处理")
 		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
 			modelrolloutv1alpha1.ReasonRevisionCollision)
@@ -270,7 +270,7 @@ func (r *Reconciler) runPreflight(
 		return ReconcileResult{}, err
 	}
 	if collided {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRevisionCollision,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRevisionCollision,
 			"release 短哈希撞车，停止本次发布")
 		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
 			modelrolloutv1alpha1.ReasonRevisionCollision)
@@ -283,10 +283,7 @@ func (r *Reconciler) runPreflight(
 	replicas := replicasOf(cr)
 	// 5.1：preflight 的 pendingCount = replicas 减 targetRelease 已有副本数。
 	// 把 stable 的副本也算进待创建，surge 判断会形同虚设（4.3）。
-	pending := replicas - r.existingCount(ctx, cr, rev.Release)
-	if pending < 0 {
-		pending = 0
-	}
+	pending := max(replicas-r.existingCount(ctx, cr, rev.Release), 0)
 
 	plan, nodes, err := r.planCapacity(ctx, cr, planRequest{
 		mode:          capacity.ModePreflight,
@@ -328,7 +325,7 @@ func (r *Reconciler) runPreflight(
 			return ReconcileResult{}, err
 		}
 	}
-	r.Events.EmitWarning(cr, reason, message)
+	_ = r.Events.EmitWarning(cr, reason, message)
 
 	scaleInFirst := false
 	if cr.Spec.CapacityPolicy == modelrolloutv1alpha1.CapacityPolicyScaleInFirst &&
@@ -346,7 +343,7 @@ func (r *Reconciler) runPreflight(
 		}
 		scaleInFirst = released.Sufficient
 		if !scaleInFirst {
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
 				"即使把旧版本全部让出也装不下新版本，不做先缩后扩")
 		}
 	}
@@ -389,7 +386,7 @@ func (r *Reconciler) runScaleIn(
 		}
 	}
 	if live > 0 {
-		if _, err := r.shrinkRelease(ctx, cr, stable, 0); err != nil {
+		if err := r.shrinkRelease(ctx, cr, stable, 0); err != nil {
 			return ReconcileResult{}, err
 		}
 		return ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
@@ -433,7 +430,7 @@ func (r *Reconciler) runScaleOut(
 	if cr.Status.StableRevision != "" && cr.Status.StableRelease != "" {
 		serviceRelease = cr.Status.StableRelease
 	}
-	if _, err := r.ensureService(ctx, cr, serviceRelease); err != nil {
+	if err := r.ensureService(ctx, cr, serviceRelease); err != nil {
 		if errors.Is(err, errServiceConflict) {
 			return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 		}
@@ -441,10 +438,7 @@ func (r *Reconciler) runScaleOut(
 	}
 
 	// 5.1 preflight：只算还没建的那些。
-	pending := replicas - r.existingCount(ctx, cr, rev.Release)
-	if pending < 0 {
-		pending = 0
-	}
+	pending := max(replicas-r.existingCount(ctx, cr, rev.Release), 0)
 	plan, _, err := r.planCapacity(ctx, cr, planRequest{
 		mode:          capacity.ModePreflight,
 		targetRelease: rev.Release,
@@ -454,7 +448,7 @@ func (r *Reconciler) runScaleOut(
 		return ReconcileResult{}, err
 	}
 	if !plan.Sufficient {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
 			fmt.Sprintf("ScaleOut 前容量不足：还差 %d 字节", plan.ShortageBytes))
 		_ = r.setCapacityCondition(ctx, cr, false, modelrolloutv1alpha1.ReasonCapacityInsufficient,
 			"ScaleOut 前容量不足")
@@ -591,7 +585,7 @@ func (r *Reconciler) runWarming(
 
 	// 12.2：失败位置数 ≥ max(1, ceil(位置数/2)) 判预热失败。
 	if bad := warmupFailedPositions(pods, state); bad >= warmupFailureThreshold(len(pods)) {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonWarmupFailed,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonWarmupFailed,
 			fmt.Sprintf("预热失败：%d/%d 个位置连续 3 条请求失败", bad, len(pods)))
 		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseWarming, WarmupFailedEvent{
 			FirstDeploy: cr.Status.StableRevision == "",
@@ -671,9 +665,8 @@ func (r *Reconciler) runTrafficShift(
 	ready := readyCount(r.livePodsOfRelease(ctx, cr, rev.Release))
 	tm := r.trafficFor(cr)
 	if err := tm.AssertEndpoints(ctx, cr, rev.Release, ready); err != nil {
-		var assertion *traffic.EndpointAssertionError
-		if errors.As(err, &assertion) {
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonPropagationTimeout, err.Error())
+		if _, ok := errors.AsType[*traffic.EndpointAssertionError](err); ok {
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonPropagationTimeout, err.Error())
 			next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseTrafficShift, PropagationFailedEvent{})
 			if nerr != nil {
 				return ReconcileResult{}, nerr
@@ -691,7 +684,7 @@ func (r *Reconciler) runTrafficShift(
 	// 5. 旧 release 缩到 rollbackReplicas：保留能秒级切回的实例（4.3）。
 	stable := cr.Status.StableRelease
 	if stable != "" && stable != rev.Release {
-		if _, err := r.shrinkRelease(ctx, cr, stable, cr.Spec.RollbackReplicas); err != nil {
+		if err := r.shrinkRelease(ctx, cr, stable, cr.Spec.RollbackReplicas); err != nil {
 			return ReconcileResult{}, err
 		}
 	}
@@ -788,7 +781,7 @@ func (r *Reconciler) runAnalysis(
 
 	// 5.3：连续 failureThreshold 个点不达标 → 回滚（或保留现场）。
 	if state.OverLimitStreak >= threshold {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
 			analysisFailureMessage(state, rules, threshold))
 		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
 			AutoRollback: cr.Spec.AutoRollback,
@@ -803,7 +796,7 @@ func (r *Reconciler) runAnalysis(
 	if r.analysisExpired(cr) {
 		if state.ValidSamples < minValidSamples {
 			// 少于 3 个点无法下结论，按不通过处理。
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
 				fmt.Sprintf("观察期结束但只有 %d 个有效采样点，无法下结论，按不通过处理", state.ValidSamples))
 			next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
 				AutoRollback: cr.Spec.AutoRollback,
@@ -821,7 +814,7 @@ func (r *Reconciler) runAnalysis(
 			return ReconcileResult{}, err
 		}
 		if oldStable != "" && oldStable != rev.Release {
-			if _, err := r.shrinkRelease(ctx, cr, oldStable, 0); err != nil {
+			if err := r.shrinkRelease(ctx, cr, oldStable, 0); err != nil {
 				return ReconcileResult{}, err
 			}
 		}
@@ -859,7 +852,7 @@ func (r *Reconciler) analysisRequeue(
 		if cr.Status.AnalysisState != nil {
 			samples = cr.Status.AnalysisState.ValidSamples
 		}
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
 			fmt.Sprintf("观察期结束但只有 %d 个有效采样点，无法下结论，按不通过处理", samples))
 		next, err := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
 			AutoRollback: cr.Spec.AutoRollback,
@@ -886,14 +879,6 @@ func (r *Reconciler) analysisExpired(cr *modelrolloutv1alpha1.ModelRollout) bool
 		return false
 	}
 	return r.now().Sub(startedAt.Time) >= time.Duration(duration)*time.Second
-}
-
-// failureThresholdOf 取 analysis.failureThreshold，零值时用默认值。
-func failureThresholdOf(cr *modelrolloutv1alpha1.ModelRollout) int32 {
-	if cr.Spec.Analysis.FailureThreshold > 0 {
-		return cr.Spec.Analysis.FailureThreshold
-	}
-	return modelrolloutv1alpha1.DefaultAnalysisFailureThreshold
 }
 
 // analysisMetricsUnavailable 是「这个点压根没采到指标」时 status.lastMetric 的取值。
@@ -940,7 +925,7 @@ func (r *Reconciler) runRollingBack(
 		if errors.Is(err, errStableTemplateHashMismatch) {
 			reason = modelrolloutv1alpha1.ReasonSpecConflict
 		}
-		r.Events.EmitWarning(cr, reason, err.Error())
+		_ = r.Events.EmitWarning(cr, reason, err.Error())
 		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed, reason)
 	}
 
@@ -976,7 +961,7 @@ func (r *Reconciler) runRollingBack(
 			return ReconcileResult{}, perr
 		}
 		if !plan.Sufficient {
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
 				"旧版本单独装不下，不做重建，canary 继续服务")
 			_ = r.setCapacityCondition(ctx, cr, false,
 				modelrolloutv1alpha1.ReasonCapacityInsufficient, "回滚重建前容量不足")
@@ -1039,7 +1024,7 @@ func (r *Reconciler) runRollingBack(
 
 	// canary 缩到 0，stable 扩回 replicas。顺序不能反：canary 不让出显存，扩容会判不够。
 	if canary := cr.Status.ActiveRelease; canary != "" && canary != stableRev.Release {
-		if _, err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
+		if err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
 			return ReconcileResult{}, err
 		}
 	}
@@ -1070,7 +1055,7 @@ func (r *Reconciler) runRebuilding(
 		if errors.Is(err, errStableTemplateHashMismatch) {
 			reason = modelrolloutv1alpha1.ReasonSpecConflict
 		}
-		r.Events.EmitWarning(cr, reason, err.Error())
+		_ = r.Events.EmitWarning(cr, reason, err.Error())
 		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed, reason)
 	}
 
@@ -1085,7 +1070,7 @@ func (r *Reconciler) runRebuilding(
 			}
 		}
 		if live > 0 {
-			if _, err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
+			if err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
 				return ReconcileResult{}, err
 			}
 			return ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
@@ -1107,7 +1092,7 @@ func (r *Reconciler) runRebuilding(
 		return ReconcileResult{}, perr
 	}
 	if !plan.Sufficient {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
 			"重建前容量不足，置 Failed")
 		_ = r.setCapacityCondition(ctx, cr, false,
 			modelrolloutv1alpha1.ReasonCapacityInsufficient, "重建前容量不足")
@@ -1250,14 +1235,14 @@ func (r *Reconciler) switchSelector(
 		cr.Status.SelectorSwitchedAt != nil
 
 	// 先保证 Service 存在（被删掉时恢复不了流量），它会顺带把 selector 校准到 release。
-	if _, err := r.ensureService(ctx, cr, release); err != nil {
+	if err := r.ensureService(ctx, cr, release); err != nil {
 		return err
 	}
 
 	tm := r.trafficFor(cr)
 	if _, err := tm.SwitchTo(ctx, cr, release); err != nil {
 		if errors.Is(err, traffic.ErrServiceConflict) {
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonServiceConflict,
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonServiceConflict,
 				"同名 Service 不归本 CR 管，拒绝接管")
 			_, terr := r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
 				modelrolloutv1alpha1.ReasonServiceConflict)
@@ -1296,31 +1281,31 @@ func (r *Reconciler) ensureService(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 	release string,
-) (map[string]string, error) {
+) error {
 	tm := r.trafficFor(cr)
 	selector, err := tm.EnsureService(ctx, cr, release)
 	if err != nil {
 		if errors.Is(err, traffic.ErrServiceConflict) {
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonServiceConflict,
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonServiceConflict,
 				"同名 Service 已存在且 ownerReference 不是本 CR，拒绝接管")
 			_, terr := r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
 				modelrolloutv1alpha1.ReasonServiceConflict)
 			if terr != nil {
-				return nil, terr
+				return terr
 			}
-			return nil, errServiceConflict
+			return errServiceConflict
 		}
-		return nil, err
+		return err
 	}
 
 	if !maps.Equal(cr.Status.ServiceSelector, selector) {
 		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 			st.ServiceSelector = selector
 		}); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return selector, nil
+	return nil
 }
 
 // trafficFor 按 CR 复制一份 traffic.Manager（Namespace / Now 每个 CR 都要单独设）。
@@ -1421,7 +1406,7 @@ func (r *Reconciler) handlePodFailure(
 		return false, ReconcileResult{}, nil
 	}
 
-	r.Events.EmitWarning(cr, reason, message)
+	_ = r.Events.EmitWarning(cr, reason, message)
 	next, nerr := r.SM.Next(phase, PodFailureEvent{
 		Reason:      reason,
 		FirstDeploy: cr.Status.StableRevision == "",
@@ -1476,7 +1461,7 @@ func (r *Reconciler) detectPodFailure(
 		}
 
 		// CrashLoop：restartCount 在一个 notReadyTimeoutSeconds 窗口内涨了 3 次以上。
-		if reason := r.detectCrashLoop(ctx, cr, p); reason != "" {
+		if reason := r.detectCrashLoop(cr, p); reason != "" {
 			return modelrolloutv1alpha1.ReasonCrashLoopBackOff, reason
 		}
 	}
@@ -1487,7 +1472,6 @@ func (r *Reconciler) detectPodFailure(
 //
 // 没有快照就算不出速率，只能看到一个累计值，所以先记快照再判。
 func (r *Reconciler) detectCrashLoop(
-	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 	p *corev1.Pod,
 ) string {
@@ -1585,13 +1569,15 @@ func (r *Reconciler) recalcPending(
 
 	if plan.Sufficient {
 		// 结论仍然够：不是显存问题，是调度或镜像问题（5.1）。
+		// 9.1：pending_total 的唯一来源——卡在 Pending 但不是容量问题。
+		r.observePending(modelrolloutv1alpha1.ReasonPendingTooLong)
 		_ = r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonPendingTooLong,
 			fmt.Sprintf("%d 个副本 Pending 超过 %s，但容量仍然够，检查调度与镜像", pending, timeout))
 		return false, ReconcileResult{}, nil
 	}
 
 	// 结论还不够：ScaleOut 已经是发布中途，不再走 capacityPolicy，直接按失败处理（5.1）。
-	r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+	_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
 		fmt.Sprintf("Pending 重算后容量仍然不足（%d 个副本）", pending))
 	_ = r.setCapacityCondition(ctx, cr, false,
 		modelrolloutv1alpha1.ReasonCapacityInsufficient, "Pending 重算后容量仍然不足")
@@ -1625,7 +1611,7 @@ func (r *Reconciler) shrinkRelease(
 	cr *modelrolloutv1alpha1.ModelRollout,
 	release string,
 	want int32,
-) (int, error) {
+) error {
 	pods := r.podsOfRelease(ctx, cr, release)
 	live := int32(0)
 	for _, p := range pods {
@@ -1634,7 +1620,7 @@ func (r *Reconciler) shrinkRelease(
 		}
 	}
 	if live <= want {
-		return 0, nil
+		return nil
 	}
 
 	targets := make([]corev1.Pod, 0, len(pods))
@@ -1644,13 +1630,13 @@ func (r *Reconciler) shrinkRelease(
 	deleted, err := r.podsFor(cr).DeleteByOrder(ctx, targets,
 		cr.Status.StableRelease, r.selectorRelease(cr), live-want)
 	if err != nil {
-		return len(deleted), fmt.Errorf("controller: 缩容 release %s: %w", release, err)
+		return fmt.Errorf("controller: 缩容 release %s: %w", release, err)
 	}
 	// 3.3：真删掉了 Pod 才算进展。
 	if len(deleted) > 0 {
 		r.markProgress(ctx, cr, r.now())
 	}
-	return len(deleted), nil
+	return nil
 }
 
 // ensureStableReplicas 把 stable release 扩到 want 个（4.5、4.7 的副本补齐）。
@@ -1827,7 +1813,7 @@ func (r *Reconciler) rebuildStalePods(
 			// 4.1：达上限就停止重建，写 Degraded=RebuildExhausted，phase 保持不动。
 			_ = r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonRebuildExhausted,
 				fmt.Sprintf("位置 %s 连续重建 %d 次仍未就绪，已停止重建", key, maxAttempts))
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRebuildExhausted,
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRebuildExhausted,
 				fmt.Sprintf("位置 %s 重建次数用尽（%d 次），等用户改 retry 注解或换版本", key, maxAttempts))
 			return false, ReconcileResult{}, nil
 		}

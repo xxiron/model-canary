@@ -23,9 +23,9 @@ import (
 	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
-// TransitionRejected 表示迁移表拒绝这次迁移。调用方按「只发 Event 不改 phase」处理
+// ErrTransitionRejected 表示迁移表拒绝这次迁移。调用方按「只发 Event 不改 phase」处理
 // （典型是回滚两阶段收到 spec 变更，详细设计 3.2、4.5）。
-var TransitionRejected = errors.New("state machine: transition rejected")
+var ErrTransitionRejected = errors.New("state machine: transition rejected")
 
 // ErrUnknownEvent 表示事件类型没有进迁移表。返回错误而不是静默原地不动，
 // 这样漏掉一条分支能在测试里立刻发现。
@@ -38,12 +38,14 @@ type StateMachine struct{}
 //
 // 返回值语义：
 //   - 目标阶段（可能等于 from）：正常的迁移结论；
-//   - TransitionRejected：这次迁移被明确拒绝，调用方只发 Event；
+//   - ErrTransitionRejected：这次迁移被明确拒绝，调用方只发 Event；
 //   - ErrUnknownEvent：事件没进表，属于实现漏了分支。
 //
 // 这个函数必须是纯的：没有副作用、不读集群、不读时间。
 // 超时判定在 Reconciler.checkTimeout（它要写 lastProgressAt，表达不成纯函数），
 // 判定结果以 TimeoutEvent 的形式回到这里，phase 的产出仍然只有这一个出口。
+//
+//nolint:gocyclo // 12 个阶段 × 十几种事件的迁移表，拆成子函数会让「这张表长什么样」更难看清。
 func (StateMachine) Next(from v1alpha1.Phase, event Event) (v1alpha1.Phase, error) {
 	switch ev := event.(type) {
 
@@ -308,7 +310,7 @@ func nextOnSpecChanged(from v1alpha1.Phase, ev SpecChangedEvent) (v1alpha1.Phase
 	case v1alpha1.PhaseScaleIn:
 		return v1alpha1.PhaseIdle, nil
 	case v1alpha1.PhaseRollingBack, v1alpha1.PhaseRebuilding:
-		return "", TransitionRejected
+		return "", ErrTransitionRejected
 	default:
 		// 进行中的其它阶段：交给 conflictPolicy 分支（SpecConflictEvent）。
 		return from, nil
@@ -318,7 +320,7 @@ func nextOnSpecChanged(from v1alpha1.Phase, ev SpecChangedEvent) (v1alpha1.Phase
 // nextOnSpecConflict 处理发布中 spec 变更的两种策略（详细设计 4.1、3.2 跨阶段表）。
 func nextOnSpecConflict(from v1alpha1.Phase, ev SpecConflictEvent) (v1alpha1.Phase, error) {
 	if from == v1alpha1.PhaseRollingBack || from == v1alpha1.PhaseRebuilding {
-		return "", TransitionRejected
+		return "", ErrTransitionRejected
 	}
 	switch ev.Policy {
 	case v1alpha1.ConflictPolicyReject:

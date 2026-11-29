@@ -70,13 +70,14 @@ func rollingBackFixture(t *testing.T, pods, readyPods int, terminating bool) (*s
 	cr.Status.PhaseStartedAt = timePtr(fixtureClock())
 	cr.Status.RolloutStartedAt = timePtr(fixtureClock())
 
+	//nolint:prealloc // 字面量已经把元素列全了，make+append 反而更长。
 	objs := []client.Object{
 		cr,
 		testNode("n1", 120<<30, 4, 1),
 		testService(cr, canary),
 		testPod(cr, canary, 0, true, fixtureClock()),
 	}
-	for i := 0; i < pods; i++ {
+	for i := range pods {
 		p := testPod(cr, stable, int32(i), i < readyPods, fixtureClock())
 		if terminating {
 			// finalizer 让 Delete 之后对象还留在列表里，DeletionTimestamp 非空。
@@ -88,7 +89,6 @@ func rollingBackFixture(t *testing.T, pods, readyPods int, terminating bool) (*s
 	f := newStageFixture(t, objs...)
 	if terminating {
 		for _, p := range f.podsOf(stable) {
-			p := p
 			if err := f.c.Delete(f.ctx(), &p); err != nil {
 				t.Fatalf("让旧 Pod 进入 terminating: %v", err)
 			}
@@ -175,7 +175,6 @@ func TestRollbackDecideDriftedFromRunRollingBack(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		c := c
 		t.Run(c.name, func(t *testing.T) {
 			f, _ := rollingBackFixture(t, c.pods, c.readyPods, c.terminating)
 			// 第二支要「等旧 Pod 就绪」：探测必须一直不通过，否则会掉进第一支。
@@ -240,7 +239,7 @@ func TestRollbackDecisionIsNotWiredIntoStages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("读 %s: %v", name, err)
 		}
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			code := strings.TrimSpace(line)
 			if strings.HasPrefix(code, "//") {
 				continue

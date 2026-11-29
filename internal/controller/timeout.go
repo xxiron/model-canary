@@ -25,8 +25,6 @@ import (
 	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
-
-
 // TimeoutVerdict 是一次超时判定的结论（详细设计 3.3、6.1）。
 //
 // 只回要不要超时、是不是被豁免、以及 reason。**不回目标阶段**：

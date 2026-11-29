@@ -23,7 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -761,7 +761,7 @@ func TestWarmSendsSingleWavePerPod(t *testing.T) {
 	if requests != 4 {
 		t.Fatalf("发了 %d 条预热请求，一轮只该发一波 4 条", requests)
 	}
-	sort.Strings(gotPrompts)
+	slices.Sort(gotPrompts)
 	if len(gotPrompts) != 4 || gotPrompts[0] != "p0" || gotPrompts[3] != "p3" {
 		t.Errorf("首波 prompt=%v，期望 p0..p3", gotPrompts)
 	}

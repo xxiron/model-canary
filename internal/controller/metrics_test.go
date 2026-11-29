@@ -146,4 +146,3 @@ func TestObserveEventRecordsSuppressed(t *testing.T) {
 		t.Fatalf("suppressed 计数 = %v，应为 %v", got, beforeSuppressed+2)
 	}
 }
-

@@ -20,10 +20,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"reflect"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -494,12 +495,10 @@ func TestConcurrentSampleIsRaceFree(t *testing.T) {
 		fm.set(p.Status.PodIP, ttftExposition(fast(100)))
 	}
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 8 {
+		wg.Go(func() {
 			_ = a.Sample(context.Background(), pods, rules)
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -517,9 +516,7 @@ func TestConcurrentSampleIsRaceFree(t *testing.T) {
 
 	a.mu.Lock()
 	baseline := make(map[string]*podSample, len(a.prev))
-	for k, v := range a.prev {
-		baseline[k] = v
-	}
+	maps.Copy(baseline, a.prev)
 	a.mu.Unlock()
 
 	if got := len(baseline); got != len(pods) {
@@ -563,7 +560,7 @@ func keysOf(prev map[string]*podSample) []string {
 	for k := range prev {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -776,7 +773,7 @@ func sampleWithValues(values map[string]int64) Sample {
 	for name := range values {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	out := make([]v1alpha1.MetricValue, 0, len(names))
 	for _, name := range names {
 		out = append(out, v1alpha1.MetricValue{Name: name, Value: values[name]})

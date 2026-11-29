@@ -57,7 +57,7 @@ func (r *Reconciler) Route(ctx context.Context, cr *v1alpha1.ModelRollout) (Path
 	case phase.IsRollback():
 		// 回滚两阶段一律推进回滚；spec 变更只发 SpecConflict Event，不改 phase。
 		if r.specChangedSinceObserved(cr) {
-			r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
+			_ = r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
 				"回滚进行中，忽略本次 spec 变更")
 		}
 		return PathManualRollback, nil
@@ -69,7 +69,7 @@ func (r *Reconciler) Route(ctx context.Context, cr *v1alpha1.ModelRollout) (Path
 	// ---- 进行中的阶段：先判 spec 要不要中断（4.1 的 G 分支）----
 	if phase != v1alpha1.PhaseIdle {
 		if r.specChangedSinceObserved(cr) {
-			return r.routeInFlightSpecChange(ctx, cr)
+			return r.routeInFlightSpecChange(cr)
 		}
 		return PathRollout, nil
 	}
@@ -138,7 +138,7 @@ func (r *Reconciler) routeIdle(ctx context.Context, cr *v1alpha1.ModelRollout) (
 }
 
 // routeInFlightSpecChange 处理进行中阶段收到 spec 变更（4.1 的 G2/G3/G7/G9）。
-func (r *Reconciler) routeInFlightSpecChange(ctx context.Context, cr *v1alpha1.ModelRollout) (Path, error) {
+func (r *Reconciler) routeInFlightSpecChange(cr *v1alpha1.ModelRollout) (Path, error) {
 	st := cr.Status
 
 	// G9：ScaleIn 阶段 spec 变了 -> 停止缩容，按 4.8 把 stable 补回 replicas，回 Idle。
@@ -191,7 +191,7 @@ func (r *Reconciler) handleInFlightSpecChange(
 
 	// G2：已经切流。删 canary 会把线上唯一在服务的版本打掉，只能转回滚。
 	if r.selectorPointsToCanary(cr) {
-		r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
+		_ = r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
 			"已切流，spec 变更转回滚；不删 canary")
 		res, err := r.enterRollingBackFromInFlight(ctx, cr)
 		return true, res, err
@@ -219,7 +219,7 @@ func (r *Reconciler) abortRelease(
 	cr *v1alpha1.ModelRollout,
 	message string,
 ) (bool, ReconcileResult, error) {
-	r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict, message)
+	_ = r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict, message)
 
 	release := cr.Status.ActiveRelease
 	if release != "" && release != cr.Status.StableRelease {
@@ -268,7 +268,7 @@ func (r *Reconciler) rejectInFlightSpecChange(
 		return true, ReconcileResult{}, err
 	}
 
-	r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
+	_ = r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict,
 		fmt.Sprintf("发布进行中，忽略本次 spec 变更（conflictPolicy=reject）；被忽略的 revision=%s",
 			cr.Spec.Revision))
 
@@ -427,4 +427,3 @@ func (r *Reconciler) nodeSnapshotChanged(ctx context.Context, cr *v1alpha1.Model
 }
 
 // ---- 其它小工具 ----
-

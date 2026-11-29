@@ -381,7 +381,7 @@ func TestAbortDeletesCanaryAndReturnsToIdle(t *testing.T) {
 func TestRejectEmitsEventAndKeepsPhase(t *testing.T) {
 	f, _, canary := inflightScaleOutFixture(t, v1alpha1.ConflictPolicyReject)
 	// 同时改副本数：进行中的阶段不响应它，observedReplicas 不能被刷。
-	got := f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
+	f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
 		s.Revision = "sha256:ddddddddddddddddeeeeeeeeeeeeeeeeffffffffffffffff000000000000000044"
 		s.Replicas = 3
 	})
@@ -391,7 +391,7 @@ func TestRejectEmitsEventAndKeepsPhase(t *testing.T) {
 	if err := f.c.Update(f.ctx(), annotated); err != nil {
 		t.Fatalf("写 retry 注解: %v", err)
 	}
-	got = f.get()
+	got := f.get()
 
 	if _, err := f.r.advance(f.ctx(), got); err != nil {
 		t.Fatalf("advance: %v", err)
@@ -514,7 +514,6 @@ func TestAbortWaitsForTerminatingCanary(t *testing.T) {
 
 	// 模拟「Pod 已收到删除但 kubelet 还没摘 finalizer」：fake client 会保留对象并置 deletionTimestamp。
 	for _, p := range f.podsOf(canary) {
-		p := p
 		p.Finalizers = []string{"test/hold"}
 		if err := f.c.Update(f.ctx(), &p); err != nil {
 			t.Fatalf("给 canary Pod 加 finalizer: %v", err)
@@ -566,7 +565,7 @@ func TestBaselineAbortInProgressRefreshesNothing(t *testing.T) {
 	entered := f.get()
 	entered.Status.PhaseReason = "" // 入口视图（本轮还没写）
 
-	f.r.touchLastReconcile(f.ctx(), entered, ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds})
+	_ = f.r.touchLastReconcile(f.ctx(), entered, ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds})
 
 	after := f.get()
 	if after.Status.ObservedSpecHash != "old-hash" ||

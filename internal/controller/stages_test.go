@@ -26,6 +26,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -183,7 +184,6 @@ func (f *stageFixture) podsOf(release string) []corev1.Pod {
 func (f *stageFixture) givePodsIPAndGate(release string) {
 	f.t.Helper()
 	for _, p := range f.podsOf(release) {
-		p := p
 		if p.Status.PodIP == "" {
 			p.Status.PodIP = "10.0.0." + strconv.Itoa(len(p.Name)%200+1)
 		}
@@ -199,23 +199,6 @@ func (f *stageFixture) givePodsIPAndGate(release string) {
 	}
 }
 
-// markPodsNotReady 把 gate 写成 False，用来造「卡住」的现场。
-func (f *stageFixture) markPodsNotReady(release string) {
-	f.t.Helper()
-	for _, p := range f.podsOf(release) {
-		p := p
-		p.Status.Conditions = nil
-		p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{
-			Type:   corev1.PodConditionType(v1alpha1.ProbePassedCondition),
-			Status: corev1.ConditionFalse,
-			Reason: "NotReady",
-		})
-		if err := f.c.Status().Update(f.ctx(), &p); err != nil {
-			f.t.Fatalf("改 gate: %v", err)
-		}
-	}
-}
-
 func (f *stageFixture) events() []string {
 	f.t.Helper()
 	f.rec.mu.Lock()
@@ -224,12 +207,7 @@ func (f *stageFixture) events() []string {
 }
 
 func (f *stageFixture) hasEvent(reason string) bool {
-	for _, e := range f.events() {
-		if e == reason {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(f.events(), reason)
 }
 
 // ---- 测试用的对象工厂 ----
@@ -382,7 +360,7 @@ func TestEnsureFinalizerWritesInitialStatus(t *testing.T) {
 	}
 
 	after := f.get()
-	if !hasFinalizer(after, v1alpha1.Finalizer) {
+	if !hasFinalizer(after) {
 		t.Fatal("finalizer 没加上")
 	}
 	if after.Status.Phase != v1alpha1.PhaseIdle {
@@ -410,7 +388,7 @@ func TestFinalizeDeletesCanaryAndRemovesFinalizer(t *testing.T) {
 	}
 
 	after := f.get()
-	if hasFinalizer(after, v1alpha1.Finalizer) {
+	if hasFinalizer(after) {
 		t.Fatal("finalizer 没摘掉")
 	}
 	if left := f.podsOf(canary); len(left) != 0 {
@@ -436,7 +414,7 @@ func TestFirstDeployFullFlow(t *testing.T) {
 
 	// 第 1 轮：加 finalizer、写初始 status。
 	f.reconcile()
-	if got := f.get(); !hasFinalizer(got, v1alpha1.Finalizer) || got.Status.Phase != v1alpha1.PhaseIdle {
+	if got := f.get(); !hasFinalizer(got) || got.Status.Phase != v1alpha1.PhaseIdle {
 		t.Fatalf("第 1 轮后 finalizer/phase 不对: %+v", got.Status)
 	}
 
@@ -685,7 +663,7 @@ func TestAnalysisFailureRollsBack(t *testing.T) {
 		testPod(cr, canary, 0, true, fixtureClock()))
 	f.r.Analyzer = stubAnalyzer{pass: false}
 
-	for i := 0; i < int(v1alpha1.DefaultAnalysisFailureThreshold); i++ {
+	for i := range int(v1alpha1.DefaultAnalysisFailureThreshold) {
 		got := f.get()
 		if _, err := f.r.runAnalysis(f.ctx(), got); err != nil {
 			t.Fatalf("runAnalysis 第 %d 轮: %v", i+1, err)
@@ -923,7 +901,7 @@ func TestBaselineInFlightKeepsObservedReplicas(t *testing.T) {
 	f := newStageFixture(t, cr)
 	got := f.get() // 入口视图：phase=Warming
 
-	f.r.touchLastReconcile(f.ctx(), got, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
+	_ = f.r.touchLastReconcile(f.ctx(), got, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
 
 	after := f.get()
 	if after.Status.ObservedReplicas != 1 {
@@ -952,7 +930,7 @@ func TestBaselineRollbackPhasesRefreshNothing(t *testing.T) {
 
 		f := newStageFixture(t, cr)
 		got := f.get()
-		f.r.touchLastReconcile(f.ctx(), got, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
+		_ = f.r.touchLastReconcile(f.ctx(), got, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
 
 		after := f.get()
 		if after.Status.ObservedReplicas != 1 || after.Status.ObservedSpecHash != "old-hash" ||
@@ -981,7 +959,7 @@ func TestBaselineAbortRoundRefreshNothing(t *testing.T) {
 	entered := f.get()
 	entered.Status.Phase = v1alpha1.PhaseWarming // 入口视图
 
-	f.r.touchLastReconcile(f.ctx(), entered, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
+	_ = f.r.touchLastReconcile(f.ctx(), entered, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
 
 	after := f.get()
 	if after.Status.ObservedSpecHash != "old-hash" || after.Status.ObservedReplicas != 1 {
@@ -1004,7 +982,7 @@ func TestBaselineFailedToIdleRefreshNothing(t *testing.T) {
 	entered := f.get()
 	entered.Status.Phase = v1alpha1.PhaseFailed
 
-	f.r.touchLastReconcile(f.ctx(), entered, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
+	_ = f.r.touchLastReconcile(f.ctx(), entered, ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds})
 
 	after := f.get()
 	if after.Status.ObservedSpecHash != "failed-hash" {
@@ -1094,8 +1072,8 @@ func TestClassifyErrorRetriesThenExhausts(t *testing.T) {
 
 	// 记下每一轮的可重试退避：8.2 要求 1 秒起、每次翻倍、上限 5 秒，
 	// 第 5 次满阈值之后改成 30 秒的稳态巡检（只读期由 handleRetryExhausted 接管）。
-	var backoff []int32
-	for i := 0; i < 5; i++ {
+	backoff := make([]int32, 0, 5)
+	for range 5 {
 		got := f.get()
 		conflict := apierrors.NewConflict(schema.GroupResource{Group: "modelrollout", Resource: "modelrollouts"}, "demo", nil)
 		res := f.r.classifyError(f.ctx(), got, conflict, ReconcileResult{})
@@ -1245,6 +1223,7 @@ func TestWarmingFailedOnHalfPositions(t *testing.T) {
 	cr.Status.Phase = v1alpha1.PhaseWarming
 	cr.Status.ObservedReplicas = 2
 
+	//nolint:prealloc // 两个 Pod 一次写全，比 make+append 好读。
 	pods := []client.Object{
 		testPod(cr, release, 0, true, fixtureClock()),
 		testPod(cr, release, 1, true, fixtureClock()),

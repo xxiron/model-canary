@@ -42,6 +42,11 @@ linters:
     modernize:
       disable:
         - omitzero
+    # govet 的 inline 分析器只给「这个调用可以内联」的建议，对测试里 int32Ptr 这类
+    # 一行的指针辅助函数没有意义：换成 new(int32(x)) 反而更难读。
+    govet:
+      disable:
+        - inline
   exclusions:
     generated: lax
     rules:
@@ -52,6 +57,14 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # 测试里的重复字面量是有意为之：fixture 要能一眼看出自己在造什么对象，
+      # 抽成常量反而要来回跳。unparam 同理——测试辅助函数的参数留着是为可读性，
+      # 不是每个 helper 都会被所有参数用到。
+      # 生产代码不受这条豁免影响，goconst/unparam 仍然生效。
+      - linters:
+          - goconst
+          - unparam
+        path: _test\.go
     paths:
       - third_party$
       - builtin$

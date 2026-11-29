@@ -56,7 +56,7 @@ func TestAppendHistoryIsIdempotent(t *testing.T) {
 	}
 
 	// 重放 4 次同一条记录。
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		if err := store.AppendHistory(ctx, key, rec, now); err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestEventDedupMapDoesNotGrow(t *testing.T) {
 	er := NewEventRecorder(rec, func() time.Time { return now })
 
 	// 造 50 个不同的对象各发一条。
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		cr := newTestCR("cr-"+string(rune('a'+i%26))+"-"+string(rune('0'+i/26)), "default")
 		_ = er.EmitWarning(cr, v1alpha1.ReasonTimeout, "x")
 	}

@@ -81,9 +81,12 @@ func NewReconciler(mgr ctrl.Manager) *Reconciler {
 		// Reader 必须是 APIReader（直读 apiserver），不能是带缓存的 Client：
 		// 409 冲突后从缓存重读很可能拿到同一份陈旧对象，5 次重试全空转。
 		Status: &StatusStore{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()},
-		Events: NewEventRecorder(mgr.GetEventRecorderFor("modelrollout-controller"), nil),
-		SM:     StateMachine{},
-		Pods:   &pod.Manager{Client: mgr.GetClient()},
+		// GetEventRecorderFor 是旧 events API，新的 GetEventRecorder 换的是另一套类型，
+		// 事件记录器整条链路（去重、9.1 计数）都建在旧接口上，迁移要一起改，单开一轮做。
+		//nolint:staticcheck // 见上
+		Events:  NewEventRecorder(mgr.GetEventRecorderFor("modelrollout-controller"), nil),
+		SM:      StateMachine{},
+		Pods:    &pod.Manager{Client: mgr.GetClient()},
 		Traffic: &traffic.Manager{Client: mgr.GetClient()},
 		// 探测和采样都依赖时间（加载窗口、基线 TTL）。不注入时钟的话，
 		// envtest 快进假时钟时它们仍按真实时间算，用例表现与生产不一致。

@@ -83,10 +83,7 @@ func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, 
 		return warmResult{key: key, state: st}
 	}
 
-	wave := remaining
-	if wave > int32(v1alpha1.MaxProbeConcurrency) {
-		wave = int32(v1alpha1.MaxProbeConcurrency)
-	}
+	wave := min(remaining, int32(v1alpha1.MaxProbeConcurrency))
 	// 首波带冷启动，给 10 秒；之后每波 3 秒（4.2、5.2）。
 	timeout := warmupWaveTimeout
 	if st.Sent == 0 {
@@ -95,7 +92,8 @@ func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, 
 
 	outcomes := make([]bool, wave)
 	var wg sync.WaitGroup
-	for i := int32(0); i < wave; i++ {
+	// i 要参与 int32 运算（st.Sent+i），所以不能改成 range 的 int。
+	for i := int32(0); i < wave; i++ { //nolint:modernize // 见上
 		prompt := prompts[(st.Sent+i)%int32(len(prompts))]
 		wg.Add(1)
 		go func(i int32, prompt string) {
@@ -141,7 +139,7 @@ func (m *Manager) sendWarmup(ctx context.Context, p *corev1.Pod, port int32, pro
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 
 	return resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices

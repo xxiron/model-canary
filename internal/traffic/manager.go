@@ -35,7 +35,6 @@ import (
 	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
 
-
 // ErrServiceConflict 表示同名 Service 已存在且 ownerReference 不是本 CR，不能接管（详细设计 4.2）。
 var ErrServiceConflict = errors.New("service already exists and is not owned by this ModelRollout")
 
@@ -369,8 +368,6 @@ func (m *Manager) now() time.Time {
 // copySelector 复制 selector，避免调用方改到 Service 对象里的 map。
 func copySelector(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
-	for k, v := range in {
-		out[k] = v
-	}
+	maps.Copy(out, in)
 	return out
 }

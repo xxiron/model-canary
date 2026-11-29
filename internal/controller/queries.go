@@ -248,13 +248,12 @@ func (r *Reconciler) capacityNodes(ctx context.Context) ([]capacity.NodeCandidat
 	return out, nil
 }
 
-
 // occupants 把本 CR 的 Pod 转成容量计算的占用清单（详细设计 5.1）。
 //
 // 两条口径：
 //   - 所有带 model-rollout/name 标签的 Pod 都算，包括 terminating 的；
 //   - 只有申请了 nvidia.com/gpu 的 Pod 才占卡位，没申请的只计字节。
-func (r *Reconciler) occupants(cr *v1alpha1.ModelRollout, pods *corev1.PodList) []capacity.Occupant {
+func (r *Reconciler) occupants(pods *corev1.PodList) []capacity.Occupant {
 	out := make([]capacity.Occupant, 0, len(pods.Items))
 	for i := range pods.Items {
 		p := &pods.Items[i]
@@ -275,7 +274,6 @@ func (r *Reconciler) occupants(cr *v1alpha1.ModelRollout, pods *corev1.PodList) 
 	}
 	return out
 }
-
 
 // declaredMemoryBytes 读 Pod 上建时写下的声明值注解（详细设计 2.3）。
 // 读不到时退化为按容器 resources 求和，保证不会把占用算成 0。

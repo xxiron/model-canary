@@ -36,6 +36,12 @@ import (
 // 指标是**可观测性**而不是判定依据：控制器不读自己的指标做决策。
 // 因此这里的计数失败不该影响 reconcile（prometheus 的 Counter.Add 本身也不会返回错误）。
 
+// Prometheus 标签名。9.1 的几个指标共用同一组 label，抽成常量避免拼错。
+const (
+	labelPhase  = "phase"
+	labelReason = "reason"
+)
+
 var (
 	// rolloutTotal 按结果计数一次发布的终局（Succeeded / Failed / Aborted，对应
 	// revisionHistory 的 result 枚举）。中途的阶段迁移不计。
@@ -83,7 +89,7 @@ var (
 			Name: "model_rollout_capacity_rejected_total",
 			Help: "ModelRollout 容量拒绝次数，按 reason 分（CapacityInsufficient/NodeCapacityUnknown）。",
 		},
-		[]string{"reason"},
+		[]string{labelReason},
 	)
 
 	// pendingTotal 按原因计数 Pod 长时间 Pending（显存不够 / 调度 / 镜像）。
@@ -92,7 +98,7 @@ var (
 			Name: "model_rollout_pending_total",
 			Help: "ModelRollout 的 Pod 长时间 Pending 次数，按 reason 分。",
 		},
-		[]string{"reason"},
+		[]string{labelReason},
 	)
 
 	// phaseGauge 按阶段标出每个阶段的 CR 数量。
@@ -105,7 +111,7 @@ var (
 			Name: "model_rollout_phase",
 			Help: "当前处于各阶段的 ModelRollout 数量。",
 		},
-		[]string{"phase"},
+		[]string{labelPhase},
 	)
 
 	// phaseStalledSeconds 记某个 CR 在当前阶段停留了多久。
@@ -116,7 +122,7 @@ var (
 			Help:    "ModelRollout 在进入下一阶段前停留的时长（秒），按 phase 分。",
 			Buckets: []float64{30, 60, 120, 300, 600, 1200, 1800, 3600},
 		},
-		[]string{"phase"},
+		[]string{labelPhase},
 	)
 
 	// statusWriteTotal 按动作计数 status 写（patch / history）。
@@ -136,7 +142,7 @@ var (
 			Name: "model_rollout_event_total",
 			Help: "ModelRollout 的 Event 发送次数，按 reason/outcome 分（emitted/suppressed）。",
 		},
-		[]string{"reason", "outcome"},
+		[]string{labelReason, "outcome"},
 	)
 )
 
@@ -227,13 +233,4 @@ func (r *Reconciler) observeStatusWrite(action string, err error) {
 		outcome = "error"
 	}
 	statusWriteTotal.WithLabelValues(action, outcome).Inc()
-}
-
-// observeEvent 记录一次 Event 发送尝试（被去重压掉的记 suppressed）。
-func (r *Reconciler) observeEvent(reason string, suppressed bool) {
-	outcome := "emitted"
-	if suppressed {
-		outcome = "suppressed"
-	}
-	eventTotal.WithLabelValues(reason, outcome).Inc()
 }

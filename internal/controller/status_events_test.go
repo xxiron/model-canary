@@ -90,7 +90,7 @@ func TestStatusStoreAppendHistoryCapsAtFive(t *testing.T) {
 	store := &StatusStore{Client: c}
 	key := types.NamespacedName{Name: "t", Namespace: "default"}
 
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		rec := v1alpha1.RevisionRecord{
 			Revision: "rev-" + string(rune('a'+i)),
 			Result:   v1alpha1.ResultSucceeded,
@@ -151,7 +151,7 @@ func TestEventRecorderDeduplicatesWithinWindow(t *testing.T) {
 	er := NewEventRecorder(rec, func() time.Time { return now })
 
 	obj := newTestCR("t", "default")
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		if err := er.EmitWarning(obj, v1alpha1.ReasonCapacityInsufficient, "no room"); err != nil {
 			t.Fatal(err)
 		}
@@ -208,12 +208,10 @@ func TestEventRecorderIsConcurrencySafe(t *testing.T) {
 
 	obj := newTestCR("t", "default")
 	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 20 {
+		wg.Go(func() {
 			_ = er.EmitWarning(obj, v1alpha1.ReasonTimeout, "x")
-		}()
+		})
 	}
 	wg.Wait()
 

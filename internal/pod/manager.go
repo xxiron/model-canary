@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync"
 	"time"
@@ -336,14 +337,12 @@ func (m *Manager) PatchPodLabels(ctx context.Context, pod *corev1.Pod, want v1al
 
 	key := client.ObjectKey{Namespace: namespaceOf(pod, m.Namespace), Name: pod.Name}
 	cur := pod
-	for attempt := 0; attempt < maxPodPatchAttempts; attempt++ {
+	for range maxPodPatchAttempts {
 		target := cur.DeepCopy()
 		if target.Labels == nil {
 			target.Labels = make(map[string]string, len(wantLabels))
 		}
-		for k, v := range wantLabels {
-			target.Labels[k] = v
-		}
+		maps.Copy(target.Labels, wantLabels)
 		if err := m.Client.Patch(ctx, target, mergePatchFor(cur)); err != nil {
 			if !apierrors.IsConflict(err) {
 				return fmt.Errorf("pod: patch 标签 %s: %w", key.Name, err)
@@ -377,7 +376,7 @@ func (m *Manager) PatchPodCondition(ctx context.Context, pod *corev1.Pod, status
 	key := client.ObjectKey{Namespace: namespaceOf(pod, m.Namespace), Name: pod.Name}
 	condType := corev1.PodConditionType(v1alpha1.ProbePassedCondition)
 
-	for attempt := 0; attempt < maxPodPatchAttempts; attempt++ {
+	for range maxPodPatchAttempts {
 		// 5.2：写 gate 前先读现状，基于最新对象做 merge，只动自己这一条。
 		latest := &corev1.Pod{}
 		if err := m.Client.Get(ctx, key, latest); err != nil {
@@ -449,9 +448,7 @@ func (m *Manager) Warm(ctx context.Context, pods []*corev1.Pod, prompts []string
 
 	// 返回新 map：Reconciler 要拿旧值做合并，这里不改写入参（12.2）。
 	out := make(map[string]v1alpha1.WarmupState, len(state))
-	for k, v := range state {
-		out[k] = v
-	}
+	maps.Copy(out, state)
 	if count <= 0 || len(pods) == 0 {
 		return out, nil
 	}

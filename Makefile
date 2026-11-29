@@ -212,10 +212,15 @@ ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; 
   [ -n "$$v" ] || { echo "Set ENVTEST_VERSION manually (controller-runtime replace has no tag)" >&2; exit 1; }; \
   printf '%s\n' "$$v")
 
-#ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
-ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
-  [ -n "$$v" ] || { echo "Set ENVTEST_K8S_VERSION manually (k8s.io/api replace has no tag)" >&2; exit 1; }; \
-  printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
+#ENVTEST_K8S_VERSION 是 envtest 二进制的 Kubernetes 版本（如 1.31）。
+#
+# 这里**故意写死**，不再从 go.mod 的 k8s.io/api 推导。原来推导出来的是 1.37，
+# 而 kubernetes-sigs/controller-tools 没有 envtest-v1.37 这个 release，
+# hack/bash/fetch-envtest.sh 拉它必然 404，CI 的 make test 直接挂。
+# 1.34.0 的 etcd/kube-apiserver/kubectl 与 k8s 0.37 的客户端库搭配实测可用
+# （本仓 bin/k8s/v1.34.0 就是它，go test -race ./... 全绿）。
+# 上游发布 1.37 之后再改这个值。
+ENVTEST_K8S_VERSION ?= 1.34.0
 
 GOLANGCI_LINT_VERSION ?= v2.13.1
 .PHONY: kustomize

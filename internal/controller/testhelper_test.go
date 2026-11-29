@@ -24,4 +24,6 @@ func jsonMarshal(v any) ([]byte, error) {
 }
 
 // int32Ptr 返回 int32 的指针，给 *int32 字段赋值用（WarmupCount 等）。
-func int32Ptr(v int32) *int32 { return &v }
+//
+//go:fix inline
+func int32Ptr(v int32) *int32 { return new(v) }

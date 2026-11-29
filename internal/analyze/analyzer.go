@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -225,9 +226,7 @@ func clonePrev(prev map[string]*podSample) map[string]*podSample {
 		return nil
 	}
 	out := make(map[string]*podSample, len(prev))
-	for key, sample := range prev {
-		out[key] = sample
-	}
+	maps.Copy(out, prev)
 	return out
 }
 
@@ -340,7 +339,7 @@ func (a *Analyzer1) scrapeAll(ctx context.Context, pods []*corev1.Pod) (map[stri
 func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample, error) {
 	ip := strings.TrimSpace(pod.Status.PodIP)
 	if ip == "" {
-		return nil, fmt.Errorf("Pod %s 没有 PodIP", pod.Name)
+		return nil, fmt.Errorf("pod %s 没有 PodIP", pod.Name)
 	}
 
 	timeout := a.Timeout
@@ -357,16 +356,16 @@ func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample,
 	}
 	resp, err := a.client().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Pod %s 拉取 %s: %w", pod.Name, url, err)
+		return nil, fmt.Errorf("pod %s 拉取 %s: %w", pod.Name, url, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Pod %s 的 %s 返回 %s", pod.Name, url, resp.Status)
+		return nil, fmt.Errorf("pod %s 的 %s 返回 %s", pod.Name, url, resp.Status)
 	}
 	scraped, err := parseScrape(io.LimitReader(resp.Body, maxScrapeBytes))
 	if err != nil {
-		return nil, fmt.Errorf("Pod %s 的 /metrics 解析失败: %w", pod.Name, err)
+		return nil, fmt.Errorf("pod %s 的 /metrics 解析失败: %w", pod.Name, err)
 	}
 	return &podSample{
 		histograms: scraped.histograms,

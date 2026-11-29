@@ -63,16 +63,6 @@ func (r *Reconciler) logInfo(
 	logf.FromContext(ctx).WithValues(r.logKVs(cr)...).Info(msg, kv...)
 }
 
-// logDebug 记录每轮都会发生的细节。默认不输出，排查时调高 verbosity。
-func (r *Reconciler) logDebug(
-	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
-	msg string,
-	kv ...any,
-) {
-	logf.FromContext(ctx).WithValues(r.logKVs(cr)...).V(1).Info(msg, kv...)
-}
-
 // logKVs 返回 12.5 规定的固定 kv。
 func (r *Reconciler) logKVs(cr *v1alpha1.ModelRollout) []any {
 	return []any{

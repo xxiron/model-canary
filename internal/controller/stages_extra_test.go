@@ -86,7 +86,7 @@ func testService(cr *v1alpha1.ModelRollout, release string) *corev1.Service {
 func endpointSlice(cr *v1alpha1.ModelRollout, name string, readyIPv4 int) *discoveryv1.EndpointSlice {
 	ready := true
 	endpoints := make([]discoveryv1.Endpoint, 0, readyIPv4)
-	for i := 0; i < readyIPv4; i++ {
+	for i := range readyIPv4 {
 		endpoints = append(endpoints, discoveryv1.Endpoint{
 			Addresses:  []string{"10.0.0." + strconv.Itoa(i+1)},
 			Conditions: discoveryv1.EndpointConditions{Ready: &ready},

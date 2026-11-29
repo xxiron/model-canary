@@ -189,7 +189,7 @@ func TestMissingCapacityLabelIsReportedSeparately(t *testing.T) {
 		MemoryBytes:   16 * gib,
 		PendingCount:  1,
 		Nodes: []NodeCandidate{{
-			Name:   "node-a",
+			Name: "node-a",
 			// HasCapacityLabel 为 false：model-rollout/gpu-memory-bytes 缺失或非法。
 		}},
 	})

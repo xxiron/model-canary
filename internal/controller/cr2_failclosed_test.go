@@ -54,7 +54,6 @@ func failingListClient(t *testing.T, base client.Client) client.Client {
 		Build()
 }
 
-
 func TestListPodsPropagatesError(t *testing.T) {
 	cr := newTestCR("t", "default")
 	r := &Reconciler{Client: failingListClient(t, nil), Clock: clock.NewFake(fixtureClock())}
@@ -108,5 +107,3 @@ func TestNoPodsForReleaseFailClosed(t *testing.T) {
 		t.Fatal("读不到 Pod 时必须保守返回 false（还有 Pod），不能返回 true")
 	}
 }
-
-

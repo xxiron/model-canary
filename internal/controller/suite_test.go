@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"testing"
 	"time"
@@ -146,9 +147,7 @@ func (s stubProber) ProbeAll(_ context.Context, pods []*corev1.Pod, _ modelrollo
 			Ready:   s.ready,
 		})
 	}
-	for k, v := range state {
-		out.States[k] = v
-	}
+	maps.Copy(out.States, state)
 	return out, nil
 }
 

@@ -93,7 +93,7 @@ func (r *Reconciler) finalize(ctx context.Context, cr *modelrolloutv1alpha1.Mode
 	}
 	cr.Finalizers = kept
 
-	if err := r.Client.Patch(ctx, cr, client.MergeFrom(base)); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.Patch(ctx, cr, client.MergeFrom(base)); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("controller: 摘 finalizer: %w", err)
 	}
 	return nil
@@ -113,7 +113,7 @@ func (r *Reconciler) abortInFlight(ctx context.Context, cr *modelrolloutv1alpha1
 		if p.DeletionTimestamp != nil {
 			continue
 		}
-		if err := r.Client.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("controller: 中止发布时删除 %s: %w", p.Name, err)
 		}
 		deleted++
@@ -131,10 +131,10 @@ func (r *Reconciler) abortInFlight(ctx context.Context, cr *modelrolloutv1alpha1
 // phase 仍然只走 r.transition 这一个出口——直接赋值会绕开 3.2 的唯一出口约束。
 // 不在这里写其它字段：进 Preflight 那一轮才填 activeRevision / analysisState 这些。
 func (r *Reconciler) ensureFinalizer(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) error {
-	if !hasFinalizer(cr, modelrolloutv1alpha1.Finalizer) {
+	if !hasFinalizer(cr) {
 		base := cr.DeepCopy()
 		cr.Finalizers = append(cr.Finalizers, modelrolloutv1alpha1.Finalizer)
-		if err := r.Client.Patch(ctx, cr, client.MergeFrom(base)); err != nil {
+		if err := r.Patch(ctx, cr, client.MergeFrom(base)); err != nil {
 			return fmt.Errorf("controller: 加 finalizer: %w", err)
 		}
 	}
@@ -323,12 +323,10 @@ func isRetryableAPIError(err error) bool {
 	if errors.As(err, &apiStatus) && int(apiStatus.Status().Code) >= 500 {
 		return true
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if _, ok := errors.AsType[net.Error](err); ok {
 		return true
 	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if _, ok := errors.AsType[*url.Error](err); ok {
 		return true
 	}
 	return false
@@ -1029,7 +1027,7 @@ func (r *Reconciler) planCapacity(
 		ReleaseToFree: req.releaseToFree,
 		MemoryBytes:   cr.Spec.ModelMemoryBytes,
 		PendingCount:  req.pending,
-		Occupants:     r.occupants(cr, allPods),
+		Occupants:     r.occupants(allPods),
 		Nodes:         nodes,
 	})
 	return plan, nodes, nil
@@ -1074,7 +1072,7 @@ func (r *Reconciler) repairPodLabels(
 		templateHash := p.Annotations[modelrolloutv1alpha1.AnnotationTemplateHash]
 		if digest == "" || templateHash == "" {
 			// 重算不出来：删掉，交给重建路径按当前 stable 版本拉起（D74）。
-			if err := r.Client.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf("controller: 删掉无法重算 release 的 %s: %w", p.Name, err)
 			}
 			continue
@@ -1218,8 +1216,7 @@ func (r *Reconciler) awaitPropagation(
 	delay := time.Duration(cr.Spec.TrafficShiftDelaySeconds) * time.Second
 	err := r.trafficFor(cr).WaitPropagation(ctx, cr, delay)
 
-	var pending *traffic.PropagationPendingError
-	if errors.As(err, &pending) {
+	if pending, ok := errors.AsType[*traffic.PropagationPendingError](err); ok {
 		return ReconcileResult{
 			Requeue:      true,
 			AfterSeconds: int32(pending.RequeueAfter() / time.Second),

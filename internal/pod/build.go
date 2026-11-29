@@ -19,6 +19,7 @@ package pod
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
@@ -115,9 +116,7 @@ func applyNodePlacement(spec *corev1.PodSpec, node string) {
 // copyStringMap 返回副本，避免改模板自带的 map。
 func copyStringMap(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in)+3)
-	for k, v := range in {
-		out[k] = v
-	}
+	maps.Copy(out, in)
 	return out
 }
 

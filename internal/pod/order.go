@@ -17,7 +17,8 @@ limitations under the License.
 package pod
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -72,18 +73,20 @@ func probeGatePassed(p *corev1.Pod) bool {
 //
 // 最后用名字兜底，只为了同一份输入每次删的顺序一致；正常情况下不会走到。
 func sortDeleteCandidates(candidates []deleteCandidate) {
-	sort.SliceStable(candidates, func(i, j int) bool {
-		a, b := &candidates[i], &candidates[j]
+	slices.SortStableFunc(candidates, func(a, b deleteCandidate) int {
 		if a.bucket != b.bucket {
-			return a.bucket < b.bucket
+			return cmp.Compare(a.bucket, b.bucket)
 		}
 		at, bt := a.pod.CreationTimestamp.Time, b.pod.CreationTimestamp.Time
 		if !at.Equal(bt) {
-			return at.After(bt)
+			if at.After(bt) {
+				return -1
+			}
+			return 1
 		}
 		if a.slot.Index != b.slot.Index {
-			return a.slot.Index > b.slot.Index
+			return cmp.Compare(b.slot.Index, a.slot.Index)
 		}
-		return a.pod.Name < b.pod.Name
+		return cmp.Compare(a.pod.Name, b.pod.Name)
 	})
 }

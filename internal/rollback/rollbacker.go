@@ -19,7 +19,6 @@ package rollback
 import (
 	"context"
 	"fmt"
-
 )
 
 // Branch 是回滚的三种状态分支（详细设计 4.5）。

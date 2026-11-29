@@ -111,7 +111,7 @@ var _ = Describe("ModelRollout Controller", func() {
 			// Promoted → Idle。每轮 Reconcile 只推进一跳，所以循环推。
 			deadline := 20
 			var last *modelrolloutv1alpha1.ModelRollout
-			for i := 0; i < deadline; i++ {
+			for range deadline {
 				givePodsIP()
 
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})

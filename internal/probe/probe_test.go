@@ -1235,7 +1235,7 @@ func TestPodConcurrencyLimited(t *testing.T) {
 
 	const n = 8
 	pods := make([]*corev1.Pod, 0, n)
-	for i := int32(0); i < n; i++ {
+	for i := range int32(n) {
 		pods = append(pods, newPod(fmt.Sprintf("uid-%d", i), "rel-1", i, ip, port))
 	}
 

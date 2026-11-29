@@ -29,7 +29,7 @@ import (
 // 每条用例写成 {from, event} -> want，want 可以是：
 //   - 目标阶段
 //   - 原阶段（这一轮不动）
-//   - TransitionRejected（只发 Event，不改 phase）
+//   - ErrTransitionRejected（只发 Event，不改 phase）
 
 func TestStateMachineTransitionTable(t *testing.T) {
 	sm := StateMachine{}
@@ -39,7 +39,7 @@ func TestStateMachineTransitionTable(t *testing.T) {
 		from  v1alpha1.Phase
 		event Event
 		want  v1alpha1.Phase
-		// rejected 为 true 表示期望 TransitionRejected。
+		// rejected 为 true 表示期望 ErrTransitionRejected。
 		rejected bool
 	}{
 		// ---- Idle：入口分流（3.2 前七行）----
@@ -166,8 +166,8 @@ func TestStateMachineTransitionTable(t *testing.T) {
 			got, err := sm.Next(tc.from, tc.event)
 
 			if tc.rejected {
-				if !errors.Is(err, TransitionRejected) {
-					t.Fatalf("Next(%s, %s) error = %v, want TransitionRejected", tc.from, tc.event.Kind(), err)
+				if !errors.Is(err, ErrTransitionRejected) {
+					t.Fatalf("Next(%s, %s) error = %v, want ErrTransitionRejected", tc.from, tc.event.Kind(), err)
 				}
 				return
 			}

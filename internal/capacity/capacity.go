@@ -17,7 +17,8 @@ limitations under the License.
 package capacity
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	"github.com/xxiron/model-rollout/api/v1alpha1"
 )
@@ -158,10 +159,7 @@ func (CapacityPlanner) Plan(req PlanRequest) Plan {
 			continue
 		}
 
-		multiplier := node.GPUMultiplier
-		if multiplier < 1 {
-			multiplier = 1
-		}
+		multiplier := max(node.GPUMultiplier, 1)
 
 		// 物理卡数：可分配量已经乘过倍数，要除回去。没有任何 GPU 的节点不可用。
 		physicalCards := node.GPUAllocatable / int64(multiplier)
@@ -170,10 +168,7 @@ func (CapacityPlanner) Plan(req PlanRequest) Plan {
 		}
 
 		perCardBytes := node.TotalBytes / physicalCards
-		perCardCap := perCardBytes / req.MemoryBytes
-		if perCardCap > int64(multiplier) {
-			perCardCap = int64(multiplier)
-		}
+		perCardCap := min(perCardBytes/req.MemoryBytes, int64(multiplier))
 		if perCardCap <= 0 {
 			// 声明值比单卡显存还大（或卡数算不出来），这个节点放不下任何副本。
 			continue
@@ -205,11 +200,11 @@ func (CapacityPlanner) Plan(req PlanRequest) Plan {
 
 	// ---- 4. 排序：剩余降序，等值按名字升序 ----
 	// 排序只做一次。分配过程中不重排：否则同一份输入会因为扣减顺序不同算出两种结论。
-	sort.SliceStable(states, func(i, j int) bool {
-		if states[i].remainingBytes != states[j].remainingBytes {
-			return states[i].remainingBytes > states[j].remainingBytes
+	slices.SortStableFunc(states, func(a, b nodeState) int {
+		if a.remainingBytes != b.remainingBytes {
+			return cmp.Compare(b.remainingBytes, a.remainingBytes)
 		}
-		return states[i].name < states[j].name
+		return cmp.Compare(a.name, b.name)
 	})
 
 	// ---- 5. 逐个副本分配 ----

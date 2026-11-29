@@ -41,7 +41,7 @@ func TestTemplateHashIs64HexChars(t *testing.T) {
 		t.Fatalf("hash length = %d, want 64 (full sha256)", len(h))
 	}
 	for _, c := range h {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			t.Fatalf("hash %q must be lowercase hex", h)
 		}
 	}
@@ -66,7 +66,7 @@ func TestTemplateHashIgnoresMapIterationOrder(t *testing.T) {
 	tmpl := baseTemplate()
 	tmpl.Labels = map[string]string{}
 	tmpl.Annotations = map[string]string{}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		key := string(rune('a' + i%26))
 		tmpl.Labels["label-"+key] = "v"
 		tmpl.Annotations["ann-"+key] = "v"
@@ -76,7 +76,7 @@ func TestTemplateHashIgnoresMapIterationOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		got, err := TemplateHash(tmpl)
 		if err != nil {
 			t.Fatal(err)

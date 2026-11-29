@@ -491,8 +491,6 @@ func TestWaitPropagationNotPersistedMarksSwitchedAtZero(t *testing.T) {
 	}
 }
 
-func boolPtr(v bool) *bool { return &v }
-
 func newEndpointSlice(name string, addressType discoveryv1.AddressType, serviceName string, endpoints ...discoveryv1.Endpoint) *discoveryv1.EndpointSlice {
 	labels := map[string]string{}
 	if serviceName != "" {
@@ -522,20 +520,20 @@ func ipv4Endpoint(address string, ready *bool) discoveryv1.Endpoint {
 func TestAssertEndpointsCountsIPv4ReadyOnly(t *testing.T) {
 	slices := []client.Object{
 		newEndpointSlice("demo-ipv4", discoveryv1.AddressTypeIPv4, testCRName,
-			ipv4Endpoint("10.0.0.1", boolPtr(true)),
-			ipv4Endpoint("10.0.0.2", boolPtr(false)),
+			ipv4Endpoint("10.0.0.1", new(true)),
+			ipv4Endpoint("10.0.0.2", new(false)),
 			// Ready 为 nil 按就绪处理，这是 EndpointConditions.Ready 的 API 约定。
 			ipv4Endpoint("10.0.0.3", nil),
 			// 混进 IPv4 slice 的 IPv6 地址属于非法现场，但要靠地址本身过滤，不靠 slice 的 addressType。
-			ipv4Endpoint("fd00::10", boolPtr(true)),
+			ipv4Endpoint("fd00::10", new(true)),
 		),
 		// 整片 IPv6：一个都不能算。
 		newEndpointSlice("demo-ipv6", discoveryv1.AddressTypeIPv6, testCRName,
-			ipv4Endpoint("fd00::1", boolPtr(true)),
+			ipv4Endpoint("fd00::1", new(true)),
 		),
 		// 别的 Service 的 slice：不能算进本 Service。
 		newEndpointSlice("other-ipv4", discoveryv1.AddressTypeIPv4, "other-svc",
-			ipv4Endpoint("10.0.0.9", boolPtr(true)),
+			ipv4Endpoint("10.0.0.9", new(true)),
 		),
 	}
 	m, _ := newTestManager(t, slices...)

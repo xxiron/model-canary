@@ -146,10 +146,7 @@ func (p *Prober1) ProbeAll(ctx context.Context, pods []*corev1.Pod, spec v1alpha
 	}
 
 	outcomes := make([]probeOutcome, len(works))
-	limit := v1alpha1.MaxProbeConcurrency
-	if limit < 1 {
-		limit = 1
-	}
+	limit := max(v1alpha1.MaxProbeConcurrency, 1)
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
 	for i := range works {
@@ -509,10 +506,7 @@ func ttftThreshold(spec v1alpha1.ModelRolloutSpec) int64 {
 
 // probeTimeout 是单次探测超时 = max(4 秒, 2×readinessTTFTMillis)（详细设计 5.2）。
 func probeTimeout(spec v1alpha1.ModelRolloutSpec) time.Duration {
-	timeout := 2 * time.Duration(ttftThreshold(spec)) * time.Millisecond
-	if timeout < minProbeTimeout {
-		timeout = minProbeTimeout
-	}
+	timeout := max(2*time.Duration(ttftThreshold(spec))*time.Millisecond, minProbeTimeout)
 	return timeout
 }
 

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -86,7 +87,7 @@ type Reconciler struct {
 // 出错也返回带 RequeueAfter 的 result，不返回 error（详细设计 8.1）：
 // 返回 error 的话 controller-runtime 会无限退避，对象的定时巡检也停了。
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := logf.FromContext(ctx).WithValues("rollout", req.NamespacedName.String())
+	log := logf.FromContext(ctx).WithValues("rollout", req.String())
 
 	cr, err := r.Status.Get(ctx, req.NamespacedName)
 	if err != nil {
@@ -107,7 +108,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	// ---- finalizer ----
-	if !hasFinalizer(cr, modelrolloutv1alpha1.Finalizer) {
+	if !hasFinalizer(cr) {
 		if err := r.ensureFinalizer(ctx, cr); err != nil {
 			log.Error(err, "Failed to add finalizer")
 			return ReconcileResult{Requeue: true, AfterSeconds: 30}.Result(), nil
@@ -226,7 +227,7 @@ func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.Model
 		// 只能人工改 status。走 transition 还能留下一条 Event 和 phaseStartedAt。
 		r.logError(ctx, cr, nil, "未知 phase，重置回 Idle 重新判定",
 			"unknownPhase", string(cr.Status.Phase))
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
 			"status.phase 是一个未知值（"+string(cr.Status.Phase)+"），已重置回 Idle")
 		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseIdle, "")
 	}
@@ -243,7 +244,7 @@ func (r *Reconciler) onTimeout(ctx context.Context, cr *modelrolloutv1alpha1.Mod
 		return ReconcileResult{}, err
 	}
 
-	r.Events.EmitWarning(cr, v.Reason, "阶段超时")
+	_ = r.Events.EmitWarning(cr, v.Reason, "阶段超时")
 	return r.transition(ctx, cr, next, v.Reason)
 }
 
@@ -289,7 +290,7 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.Mo
 		return ReconcileResult{}, err
 	}
 
-	r.Events.Emit(cr, reasonOrPhase(reason, next), transitionMessage(prev, next, reason))
+	_ = r.Events.Emit(cr, reasonOrPhase(reason, next), transitionMessage(prev, next, reason))
 
 	// phase 迁移本身就是 3.3 定义的「有进展」之一，显式推进一次 lastProgressAt。
 	if next != prev {
@@ -387,13 +388,9 @@ type logrLike interface {
 	Info(msg string, keysAndValues ...any)
 }
 
-func hasFinalizer(cr *modelrolloutv1alpha1.ModelRollout, f string) bool {
-	for _, v := range cr.Finalizers {
-		if v == f {
-			return true
-		}
-	}
-	return false
+func hasFinalizer(cr *modelrolloutv1alpha1.ModelRollout) bool {
+	f := modelrolloutv1alpha1.Finalizer
+	return slices.Contains(cr.Finalizers, f)
 }
 
 // shortDigest 取 digest 前 12 位给日志用。
@@ -403,5 +400,3 @@ func shortDigest(d string) string {
 	}
 	return d[:12]
 }
-
-

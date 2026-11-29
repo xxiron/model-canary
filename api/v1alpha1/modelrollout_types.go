@@ -376,7 +376,6 @@ type ModelRolloutStatus struct {
 	WarmupSent map[string]WarmupState `json:"warmupSent,omitempty"`
 }
 
-
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=mr,scope=Namespaced

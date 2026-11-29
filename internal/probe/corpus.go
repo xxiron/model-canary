@@ -84,7 +84,7 @@ func probeTwoText() string {
 	b.WriteByte(' ')
 
 	start := mrand.IntN(len(probeTwoWords))
-	for i := 0; i < probeTwoTokenCount; i++ {
+	for i := range probeTwoTokenCount {
 		b.WriteString(probeTwoWords[(start+i)%len(probeTwoWords)])
 		b.WriteByte(' ')
 	}

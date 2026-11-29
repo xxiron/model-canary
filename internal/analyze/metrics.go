@@ -33,7 +33,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -81,8 +81,8 @@ func parseScrape(r io.Reader) (*scrape, error) {
 
 		le, hasLE := labels["le"]
 		if !hasLE || !strings.HasSuffix(name, "_bucket") {
-			if strings.HasSuffix(name, "_count") {
-				out.counts[strings.TrimSuffix(name, "_count")] += value
+			if before, ok := strings.CutSuffix(name, "_count"); ok {
+				out.counts[before] += value
 			}
 			continue
 		}
@@ -281,7 +281,7 @@ func mergeHistogram(diffs []map[float64]float64, totals []float64) *mergedHistog
 	for bound := range seen {
 		bounds = append(bounds, bound)
 	}
-	sort.Float64s(bounds)
+	slices.Sort(bounds)
 
 	merged := &mergedHistogram{bounds: bounds, cum: make([]float64, len(bounds))}
 	for i, bound := range bounds {

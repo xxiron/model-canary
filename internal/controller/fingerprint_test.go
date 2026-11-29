@@ -100,7 +100,7 @@ func TestSpecFingerprintIs64HexChars(t *testing.T) {
 		t.Fatalf("fingerprint length = %d, want 64", len(f))
 	}
 	for _, c := range f {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			t.Fatalf("fingerprint %q must be lowercase hex", f)
 		}
 	}

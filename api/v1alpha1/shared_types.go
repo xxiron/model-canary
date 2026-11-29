@@ -59,7 +59,7 @@ type ModelRevision struct {
 // RestartSnapshot 记一个位置上次看到的 restartCount 和看到它的时间（详细设计 5.4）。
 // 没有快照就算不出 CrashLoop 的重启速率。
 type RestartSnapshot struct {
-	Count  int32       `json:"count"`
+	Count  int32        `json:"count"`
 	SeenAt *metav1.Time `json:"seenAt,omitempty"`
 }
 
@@ -117,11 +117,11 @@ type MetricValue struct {
 
 // Condition 是 status 里的一条条件（详细设计 12.4）。只有三条：见 Condition* 常量。
 type Condition struct {
-	Type               string      `json:"type"`
-	Status             string      `json:"status"`
-	Reason             string      `json:"reason,omitempty"`
-	Message            string      `json:"message,omitempty"`
-	ObservedGeneration int64       `json:"observedGeneration,omitempty"`
+	Type               string       `json:"type"`
+	Status             string       `json:"status"`
+	Reason             string       `json:"reason,omitempty"`
+	Message            string       `json:"message,omitempty"`
+	ObservedGeneration int64        `json:"observedGeneration,omitempty"`
 	LastTransitionTime *metav1.Time `json:"lastTransitionTime,omitempty"`
 }
 

@@ -24,7 +24,7 @@ import (
 	cryptorand "crypto/rand"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -75,7 +75,7 @@ func (r *Reconciler) runSteadyState(
 	stableRev, stableTmpl, err := r.stableRevisionOf(cr)
 	if err != nil {
 		// stableTemplate 缺失或哈希对不上：禁止走重建分支，直接发 NoAvailableReplica（3.3 末段）。
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, err.Error())
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, err.Error())
 		_ = r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, err.Error())
 		return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 	}
@@ -120,7 +120,7 @@ func (r *Reconciler) runSteadyState(
 	if serviceRelease == "" {
 		serviceRelease = stableRev.Release
 	}
-	if _, err := r.ensureService(ctx, cr, serviceRelease); err != nil {
+	if err := r.ensureService(ctx, cr, serviceRelease); err != nil {
 		if errors.Is(err, errServiceConflict) {
 			return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 		}
@@ -139,7 +139,7 @@ func (r *Reconciler) runSteadyState(
 
 	// 有位置还没拿到 gate：按探测重试间隔回来，别等满 30 秒的稳态巡检。
 	// 刚扩容出来的 Pod 要在这里尽快走完探测，否则用户看到的就是「加了副本但一直不 Ready」。
-	after := int32(steadyIntervalSeconds)
+	after := steadyIntervalSeconds
 	if gatePending {
 		after = mergeRequeue(steadyIntervalSeconds, probeRetrySeconds)
 	}
@@ -173,13 +173,13 @@ func (r *Reconciler) alignReplicas(
 			message := fmt.Sprintf("稳态副本不足：%d/%d，容量还差 %d 字节",
 				existing, want, plan.ShortageBytes)
 			_ = r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonReplicaShortfall, message)
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonReplicaShortfall, message)
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonReplicaShortfall, message)
 			return nil
 		}
 		return r.ensureReplicas(ctx, cr, rev, tmpl, want, plan.Assignments)
 
 	case existing > want:
-		if _, err := r.shrinkRelease(ctx, cr, rev.Release, want); err != nil {
+		if err := r.shrinkRelease(ctx, cr, rev.Release, want); err != nil {
 			return err
 		}
 	}
@@ -301,12 +301,11 @@ func (r *Reconciler) selfHealSelector(
 		return err
 	}
 	for _, p := range allPods.Items {
-		p := p
 		release := p.Labels[modelrolloutv1alpha1.LabelRelease]
 		if release == "" || p.DeletionTimestamp != nil {
 			continue
 		}
-		if t, ok := newest[release]; !ok || p.CreationTimestamp.Time.After(t) {
+		if t, ok := newest[release]; !ok || p.CreationTimestamp.After(t) {
 			newest[release] = p.CreationTimestamp.Time
 		}
 		if gatePassed(&p) {
@@ -321,15 +320,22 @@ func (r *Reconciler) selfHealSelector(
 		}
 		order = append(order, release)
 	}
-	sort.SliceStable(order, func(i, j int) bool {
+	slices.SortStableFunc(order, func(a, b string) int {
 		// stableRelease 永远排第一：它是当前稳定版本。
-		if order[i] == cr.Status.StableRelease {
-			return true
+		if a == cr.Status.StableRelease {
+			return -1
 		}
-		if order[j] == cr.Status.StableRelease {
-			return false
+		if b == cr.Status.StableRelease {
+			return 1
 		}
-		return newest[order[i]].After(newest[order[j]])
+		switch {
+		case newest[a].After(newest[b]):
+			return -1
+		case newest[b].After(newest[a]):
+			return 1
+		default:
+			return 0
+		}
 	})
 
 	for _, release := range order {
@@ -342,7 +348,7 @@ func (r *Reconciler) selfHealSelector(
 			}
 			return err
 		}
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSelectorSelfHealed,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSelectorSelfHealed,
 			fmt.Sprintf("selector 指向的版本没有可用副本，已切到 release %s", release))
 		return nil
 	}
@@ -352,7 +358,7 @@ func (r *Reconciler) selfHealSelector(
 	if r.podsOnNotReadyNodes(ctx, cr) {
 		message = "Pod 所在节点 NotReady，kubelet 不上报状态；按 4.9 不删 Pod、不动 selector"
 	}
-	r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, message)
+	_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, message)
 	return r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, message)
 }
 
@@ -425,7 +431,7 @@ func (r *Reconciler) runScaling(
 
 	stableRev, stableTmpl, err := r.stableRevisionOf(cr)
 	if err != nil {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, err.Error())
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, err.Error())
 		_ = r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonNoAvailableReplica, err.Error())
 		return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 	}
@@ -446,7 +452,7 @@ func (r *Reconciler) runScaling(
 		if !plan.Sufficient {
 			message := fmt.Sprintf("扩容被拒：%d → %d 个副本，容量还差 %d 字节",
 				existing, want, plan.ShortageBytes)
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient, message)
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient, message)
 			if err := r.setCapacityCondition(ctx, cr, false,
 				modelrolloutv1alpha1.ReasonCapacityInsufficient, message); err != nil {
 				return ReconcileResult{}, err
@@ -462,7 +468,7 @@ func (r *Reconciler) runScaling(
 		}
 	} else if existing > want {
 		// 4.8：按 6.2 的优先级删到目标数量；不等 Pod 真正终止就直接算下一轮会重复计数。
-		if _, err := r.shrinkRelease(ctx, cr, stableRev.Release, want); err != nil {
+		if err := r.shrinkRelease(ctx, cr, stableRev.Release, want); err != nil {
 			return ReconcileResult{}, err
 		}
 		return ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
@@ -477,7 +483,7 @@ func (r *Reconciler) abortScaleIn(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) (ReconcileResult, error) {
-	r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
+	_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
 		"缩容过程中 spec 变更，停止缩容并把 stable 副本补回 replicas")
 
 	if stableRev, stableTmpl, err := r.stableRevisionOf(cr); err == nil {
@@ -533,7 +539,7 @@ func (r *Reconciler) runManualRollback(
 	case cr.Status.Phase.IsRollback():
 		// 4.5/3.2：回滚期间 spec 变更一律拒绝，只发 reason 为 SpecConflict 的 Event。
 		if r.specChangedSinceObserved(cr) || r.retryChangedSinceObserved(cr) {
-			r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
+			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
 				"回滚进行中，忽略本次 spec 变更")
 		}
 		if cr.Status.Phase == modelrolloutv1alpha1.PhaseRollingBack {
@@ -608,7 +614,7 @@ func (r *Reconciler) runRollbackBlocked(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
 ) (ReconcileResult, error) {
-	r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRollbackBlocked,
+	_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRollbackBlocked,
 		"当前 spec 命中上一次失败版本的指纹，已停止重复发布；改 retry 注解可强制重试")
 
 	if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
@@ -759,6 +765,8 @@ func (r *Reconciler) runRolledBack(
 //   - 没出口时保留现场：selector 已指向 canary 且 stable 有可用副本就切回去；
 //     stable 没有可用副本时这一轮不切（切到没有可用 Pod 的 release 就是断流）；
 //   - 分析失败且关掉自动回滚时，canary 留到 failedTTLSeconds 到期再删，删完才补副本。
+//
+//nolint:gocyclo // 4.7 的失败保留现场分五支（TTL 到期、canary 还在、要补副本…），拆开反而看不出顺序。
 func (r *Reconciler) runFailed(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
@@ -782,7 +790,7 @@ func (r *Reconciler) runFailed(
 
 	// 已切流但旧版本没有可用 Pod：这一轮不切，canary 继续服务（4.7 第四支）。
 	if selectorRelease != "" && selectorRelease != stableRelease && !stableReady {
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica,
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonNoAvailableReplica,
 			"stable 没有可服务副本，暂不切回；canary 继续服务")
 		if err := r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonNoAvailableReplica,
 			"stable 没有可服务副本"); err != nil {
@@ -830,7 +838,7 @@ func (r *Reconciler) runFailed(
 		// TTL 到期：先删 canary 释放显存，下一轮再补副本（4.7）。
 		// 要等 terminating 的 Pod 真正消失：它们的显存还没释放。
 		if len(r.podsOfRelease(ctx, cr, canary)) > 0 {
-			if _, err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
+			if err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
 				return ReconcileResult{}, err
 			}
 			return ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
@@ -873,7 +881,7 @@ func (r *Reconciler) exitFailed(
 	canary := cr.Status.ActiveRelease
 	if canary != "" && canary != cr.Status.StableRelease {
 		if len(r.podsOfRelease(ctx, cr, canary)) > 0 {
-			if _, err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
+			if err := r.shrinkRelease(ctx, cr, canary, 0); err != nil {
 				return ReconcileResult{}, err
 			}
 			return ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil

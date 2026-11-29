@@ -84,7 +84,7 @@ func (s *StatusStore) Patch(ctx context.Context, key types.NamespacedName, mutat
 	const maxAttempts = 5
 
 	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := range maxAttempts {
 		if attempt > 0 {
 			// 冲突后要退避再重读：立刻重读几乎必然撞上同一份状态，
 			// 连续 5 次空转既浪费 apiserver 又把本轮状态更新丢光。

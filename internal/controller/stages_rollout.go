@@ -669,7 +669,7 @@ func (r *Reconciler) runTrafficShift(
 
 	// 3. 断言 EndpointSlice：数量对不上说明 selector 写错、标签不匹配或端口解析错（4.3）。
 	ready := readyCount(r.livePodsOfRelease(ctx, cr, rev.Release))
-		tm := r.trafficFor(cr)
+	tm := r.trafficFor(cr)
 	if err := tm.AssertEndpoints(ctx, cr, rev.Release, ready); err != nil {
 		var assertion *traffic.EndpointAssertionError
 		if errors.As(err, &assertion) {
@@ -768,7 +768,7 @@ func (r *Reconciler) runAnalysis(
 			state.LastMetric = verdict.Metric
 			state.LastObserved = verdict.Observed
 		} else {
-			state.LastMetric = "metrics"
+			state.LastMetric = analysisMetricsUnavailable
 			state.LastObserved = 0
 		}
 	}
@@ -788,9 +788,8 @@ func (r *Reconciler) runAnalysis(
 
 	// 5.3：连续 failureThreshold 个点不达标 → 回滚（或保留现场）。
 	if state.OverLimitStreak >= threshold {
-		message := fmt.Sprintf("观察期连续 %d 个点不达标（指标 %s，实测 %d，阈值 %d）",
-			state.OverLimitStreak, state.LastMetric, state.LastObserved, failureThresholdOf(cr))
-		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed, message)
+		r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
+			analysisFailureMessage(state, rules, threshold))
 		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
 			AutoRollback: cr.Spec.AutoRollback,
 		})
@@ -895,6 +894,35 @@ func failureThresholdOf(cr *modelrolloutv1alpha1.ModelRollout) int32 {
 		return cr.Spec.Analysis.FailureThreshold
 	}
 	return modelrolloutv1alpha1.DefaultAnalysisFailureThreshold
+}
+
+// analysisMetricsUnavailable 是「这个点压根没采到指标」时 status.lastMetric 的取值。
+// 它不是指标名，Event 文案里不能按指标名去查阈值。
+const analysisMetricsUnavailable = "metrics"
+
+// analysisFailureMessage 组装 5.3 的 AnalysisFailed Event 文案。
+//
+// 设计 5.3 末段要求「写清哪条指标、阈值、实测值」三个数，只给指标名不够定位。
+// 这里的坑是「阈值」有两个：metricRule.threshold（毫秒）和 analysis.failureThreshold
+// （连续几个点回滚）。两者都叫 threshold，混用会写出「实测 4875，阈值 3」这种
+// 自相矛盾的告警 —— 实跑时打出来的就是这句。
+func analysisFailureMessage(state *modelrolloutv1alpha1.AnalysisState, rules []modelrolloutv1alpha1.MetricRule, streakThreshold int32) string {
+	head := fmt.Sprintf("观察期连续 %d 个点不达标（连续 %d 个点即回滚）", state.OverLimitStreak, streakThreshold)
+	if state.LastMetric == analysisMetricsUnavailable {
+		return head + "：期间指标一直采不到数据"
+	}
+	return fmt.Sprintf("%s：指标 %s 实测 %d，阈值 %d",
+		head, state.LastMetric, state.LastObserved, metricThresholdOf(rules, state.LastMetric))
+}
+
+// metricThresholdOf 按指标名取规则里的阈值；规则里没有这个名字时返回 0。
+func metricThresholdOf(rules []modelrolloutv1alpha1.MetricRule, name string) int64 {
+	for i := range rules {
+		if rules[i].Name == name {
+			return rules[i].Threshold
+		}
+	}
+	return 0
 }
 
 // ---- RollingBack：4.5 的三支 ----

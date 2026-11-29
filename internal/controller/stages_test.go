@@ -706,6 +706,40 @@ func TestAnalysisFailureRollsBack(t *testing.T) {
 	}
 }
 
+// 判失败时 Event 要写清「指标、阈值、实测值」三个数（5.3 末段）。
+//
+// 这里的坑是「阈值」有两个：指标阈值（毫秒）和连续点数阈值。实跑时打出来的告警是
+// 「实测 4875，阈值 3」—— 3 是连续点数，不是毫秒阈值，读的人会以为阈值配错了。
+func TestAnalysisFailureEventCarriesMetricNumbers(t *testing.T) {
+	state := &v1alpha1.AnalysisState{OverLimitStreak: 3, LastMetric: "vllm:time_to_first_token_seconds", LastObserved: 4875}
+	rules := []v1alpha1.MetricRule{{Name: "vllm:time_to_first_token_seconds", Unit: v1alpha1.UnitMillisecond, Threshold: 2000}}
+
+	msg := analysisFailureMessage(state, rules, 3)
+
+	for _, want := range []string{"vllm:time_to_first_token_seconds", "4875", "2000"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("message 缺 %q：%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "阈值 3") {
+		t.Fatalf("阈值写成了连续点数阈值：%s", msg)
+	}
+}
+
+// 采不到指标的点没有阈值可写，文案不能编一个指标名出来。
+func TestAnalysisFailureEventForUncollectedMetrics(t *testing.T) {
+	state := &v1alpha1.AnalysisState{OverLimitStreak: 3, LastMetric: analysisMetricsUnavailable}
+
+	msg := analysisFailureMessage(state, nil, 3)
+
+	if !strings.Contains(msg, "采不到") {
+		t.Fatalf("采不到指标时要说清楚：%s", msg)
+	}
+	if strings.Contains(msg, "阈值") {
+		t.Fatalf("没有指标阈值时不该写阈值：%s", msg)
+	}
+}
+
 // 首个采不到数据的点按「丢弃」处理：不加 validSamples，也不加 overLimitStreak（5.3）。
 func TestAnalysisDiscardsFirstUncollectedSample(t *testing.T) {
 	cr := newTestCR(fixtureName, fixtureNamespace)

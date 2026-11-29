@@ -85,8 +85,28 @@ func (r *Reconciler) runSteadyState(
 		return ReconcileResult{}, err
 	}
 
-	// 3. Pod 僵死重建。
+	// 2.5 探测并补 gate（5.2：每一轮都要探）。
+	//
+	// 这一步不能省，而且必须在「僵死重建」之前。扩容、Pod 被删后补建、节点 drain 补建
+	// 都发生在 Idle 下，这些新 Pod 没经过 ScaleOut/RollingBack 的探测，gate 一直是 False。
+	// 少了这一步，它们看起来「一直未就绪」，notReadyTimeoutSeconds 一到就被当成僵死重建，
+	// 重建出来的还是没人探 → 每 120 秒重建一次，直到 maxRebuildAttempts 用尽。
+	//
+	// 实跑里 3dd8f5604e23/1 就是这样被连着重建的：回滚时建出来，回滚结束进 Idle 后
+	// 再没有一轮探测碰过它，120 秒后开始重建循环。
+	if err := r.probeRelease(ctx, cr, stableRev.Release); err != nil {
+		return ReconcileResult{}, err
+	}
+
+	// 3. Pod 僵死重建。探测会写 gate，所以这里重新列一次，别用探测前的缓存。
 	pods := r.livePodsOfRelease(ctx, cr, stableRev.Release)
+	gatePending := false
+	for _, p := range pods {
+		if p.DeletionTimestamp == nil && !gatePassed(p) {
+			gatePending = true
+			break
+		}
+	}
 	if _, _, err := r.rebuildStalePods(ctx, cr, stableRev, *stableTmpl, pods); err != nil {
 		return ReconcileResult{}, err
 	}
@@ -117,7 +137,13 @@ func (r *Reconciler) runSteadyState(
 		return ReconcileResult{}, err
 	}
 
-	return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
+	// 有位置还没拿到 gate：按探测重试间隔回来，别等满 30 秒的稳态巡检。
+	// 刚扩容出来的 Pod 要在这里尽快走完探测，否则用户看到的就是「加了副本但一直不 Ready」。
+	after := int32(steadyIntervalSeconds)
+	if gatePending {
+		after = mergeRequeue(steadyIntervalSeconds, probeRetrySeconds)
+	}
+	return ReconcileResult{Requeue: true, AfterSeconds: after}, nil
 }
 
 // alignReplicas 把 stable release 的副本数对齐到 spec.replicas：缺的补，多的按 6.2 删。
@@ -495,8 +521,8 @@ func (r *Reconciler) runManualRollback(
 	}
 	if verdict.Exempted {
 		if err := r.applyExemption(ctx, cr, now); err != nil {
-		return ReconcileResult{}, err
-	}
+			return ReconcileResult{}, err
+		}
 		return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}, nil
 	}
 	if verdict.TimedOut {
@@ -773,12 +799,12 @@ func (r *Reconciler) runFailed(
 			}
 			return ReconcileResult{}, err
 		}
-	// 等 kube-proxy 传播（4.3）。没等够不是失败，是「下一轮再来」。
-	if res, waiting, werr := r.awaitPropagation(ctx, cr); werr != nil {
-	return ReconcileResult{}, werr
-	} else if waiting {
-	return res, nil
-	}
+		// 等 kube-proxy 传播（4.3）。没等够不是失败，是「下一轮再来」。
+		if res, waiting, werr := r.awaitPropagation(ctx, cr); werr != nil {
+			return ReconcileResult{}, werr
+		} else if waiting {
+			return res, nil
+		}
 		if err := r.settleInterruptWindow(ctx, cr); err != nil {
 			return ReconcileResult{}, err
 		}

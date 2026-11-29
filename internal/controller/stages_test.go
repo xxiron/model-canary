@@ -784,6 +784,9 @@ func TestSteadyStateRebuildsZombiePod(t *testing.T) {
 
 	zombie := testPod(cr, stable, 0, false, fixtureClock().Add(-time.Hour))
 	f := newStageFixture(t, cr, testNode("n1", 80<<30, 2, 1), zombie)
+	// 稳态会先探测一轮再判僵死。僵尸的探测结论必须是「未就绪」，
+	// 否则它按定义就不是僵尸 —— 那是 fixture 自相矛盾，不是产品行为。
+	f.r.Prober = stubProber{ready: false}
 
 	// 时钟推过 notReadyTimeoutSeconds 且超过 loadTimeoutSeconds（不在加载窗口内）。
 	f.clk.Advance(time.Duration(v1alpha1.DefaultLoadTimeoutSeconds+60) * time.Second)
@@ -801,6 +804,39 @@ func TestSteadyStateRebuildsZombiePod(t *testing.T) {
 	// 重建后仍是 1 个副本（删了再建）。
 	if n := len(f.podsOf(stable)); n != 1 {
 		t.Fatalf("重建后 Pod 数 = %d，应为 1", n)
+	}
+}
+
+// 稳态必须自己探一轮：扩容、补建、drain 补建出来的 Pod 都没经过 ScaleOut 的探测，
+// 稳态不补 gate 它们就永远不 Ready，还会被僵死重建反复删。
+//
+// 实跑里就是这个现象：回滚补出来的 3dd8f5604e23/1 在进 Idle 后再没有一轮探测碰过它，
+// 120 秒后被重建，重建出来的还是没人探，rebuildAttempts 打到上限。
+func TestSteadyStateProbesAndSetsGate(t *testing.T) {
+	cr := newTestCR(fixtureName, fixtureNamespace)
+	cr.Spec.Replicas = 1
+	cr.Spec.WarmupCount = int32Ptr(0)
+	stable := makeStable(t, cr, cr.Spec.Revision)
+	cr.Status.Phase = v1alpha1.PhaseIdle
+
+	// 刚补建出来的 Pod：没有 gate。
+	fresh := testPod(cr, stable, 0, false, fixtureClock())
+	f := newStageFixture(t, cr, testNode("n1", 80<<30, 2, 1), fresh)
+
+	got := f.get()
+	if _, err := f.r.runSteadyState(f.ctx(), got); err != nil {
+		t.Fatalf("runSteadyState: %v", err)
+	}
+
+	pods := f.podsOf(stable)
+	if len(pods) != 1 {
+		t.Fatalf("Pod 数 = %d，应为 1", len(pods))
+	}
+	if !gatePassed(&pods[0]) {
+		t.Fatalf("稳态探测后 gate 应为 True，实际 conditions=%+v", pods[0].Status.Conditions)
+	}
+	if n := f.get().Status.RebuildAttempts[v1alpha1.Slot{Release: stable, Index: 0}.String()]; n != 0 {
+		t.Fatalf("刚会就绪的 Pod 不该被重建，rebuildAttempts=%d", n)
 	}
 }
 

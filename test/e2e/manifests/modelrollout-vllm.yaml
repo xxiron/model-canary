@@ -1,0 +1,109 @@
+# 真 GPU 版本的 ModelRollout：模板里跑的是真 vLLM（Qwen2.5-0.5B），
+# 走显卡而不是 test/e2e/fakemodel。
+#
+# 单卡 8GB 的前提：
+#   - replicas=1，观察期最多 2 个副本（canary + rollbackReplicas），
+#     所以 gpu-memory-utilization 压到 0.30，两个副本刚好塞得下。
+#   - capacityPolicy=scale-in-first：本机只有一张卡，真到容量不够时先缩后扩比失败好。
+#
+# /dev/dxg 是 WSL2 的 GPU 直通设备。Docker Desktop 的容器靠 nvidia runtime 注入它，
+# k8s 的 Pod 这里用 hostPath 自己挂进来，driver 库已经烤进镜像。
+apiVersion: modelrollout.model-rollout.io/v1alpha1
+kind: ModelRollout
+metadata:
+  name: qwen05
+  namespace: llm
+spec:
+  replicas: 1
+  revision: "sha256:7f3c1e9a5b2d4c6e8f0a1b3c5d7e9f0a2b4c6d8e0f1a3b5c7d9e0f2a4b6c8d0e"
+  modelMemoryBytes: 6442450944 # 6GiB：vLLM 实测占用约 4.6GB
+  capacityPolicy: scale-in-first
+  conflictPolicy: abort
+  rollbackReplicas: 1
+  servicePort: 8000
+
+  probeInitialDelaySeconds: 10
+  loadTimeoutSeconds: 300
+  deployDeadlineSeconds: 900
+  progressDeadlineSeconds: 900
+  rolloutTimeoutSeconds: 3600
+  pendingTimeoutSeconds: 60
+  notReadyTimeoutSeconds: 300
+  maxRebuildAttempts: 3
+
+  readinessPath: /v1/chat/completions
+  readinessTTFTMillis: 2000
+  trafficShiftDelaySeconds: 10
+  autoRollback: true
+  warmupCount: 2
+  failedTTLSeconds: 900
+
+  analysis:
+    duration: 90
+    failureThreshold: 3
+    metrics:
+      - name: vllm:time_to_first_token_seconds
+        unit: ms
+        threshold: 2000
+        quantilePercent: 95
+
+  template:
+    metadata:
+      labels:
+        app: qwen05
+    spec:
+      containers:
+        - name: vllm
+          image: vllm-rt:6
+          imagePullPolicy: IfNotPresent
+          command:
+            - /opt/vllm/bin/python
+            - -m
+            - vllm.entrypoints.openai.api_server
+            - --model
+            - /opt/models/qwen2.5-0.5b-instruct
+            - --served-model-name
+            - qwen2.5-0.5b
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --gpu-memory-utilization
+            - "0.30"
+            - --max-model-len
+            - "4096"
+            - --enforce-eager
+          ports:
+            - name: http
+              containerPort: 8000
+          # 真 GPU 需要三样东西，缺一不可：
+          #   1. /dev/dxg（WSL2 的 GPU 直通设备）
+          #   2. /usr/lib/wsl（驱动库 + Windows 驱动仓库，libcuda 要靠它加载 D3D12 UMD）
+          #   3. privileged（hostPath 挂进来的设备节点不在默认 cgroup 允许列表里，
+          #      非特权下 open(/dev/dxg) 会被拒，cuInit 返回 100 NO_DEVICE）
+          # 这些都是节点上提前放好的，见 docs/实跑记录-本地集群.md。
+          securityContext:
+            privileged: true
+          env:
+            - name: LD_LIBRARY_PATH
+              value: /usr/lib/wsl/lib:/usr/local/nvidia/lib
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+            requests:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: dxg
+              mountPath: /dev/dxg
+            - name: wsl
+              mountPath: /usr/lib/wsl
+              readOnly: true
+      volumes:
+        - name: dxg
+          hostPath:
+            path: /dev/dxg
+            type: CharDevice
+        - name: wsl
+          hostPath:
+            path: /usr/lib/wsl
+            type: Directory

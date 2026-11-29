@@ -18,14 +18,16 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	modelrolloutv1alpha1 "github.com/sjx/model-rollout/api/v1alpha1"
 )
@@ -93,11 +95,11 @@ func (modelRolloutPredicate) Generic(event.GenericEvent) bool { return true }
 
 // ---- Pod（第 7 节 F2）----
 
-// podPredicate 决定哪些 Pod 事件值得处理。
+// podToModelRollout 把 Pod 的变更映射到它所属的 CR。
 //
 // 判据：带本项目的 name 标签（PodManager 一定会写），或者 ownerReference 指向本 CR。
 // 两条都认是因为历史对象可能只满足其中一条；只认一条会让一部分 Pod 的变更静默丢失。
-func podPredicate() handler.EventHandler {
+func podToModelRollout() handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 		pod, ok := obj.(*corev1.Pod)
 		if !ok || pod == nil {
@@ -120,6 +122,89 @@ func podPredicate() handler.EventHandler {
 			NamespacedName: types.NamespacedName{Namespace: pod.Namespace, Name: crName},
 		}}
 	})
+}
+
+// podPredicate 决定哪些 Pod 变更值得唤醒 reconcile。
+//
+// 必须滤掉控制器**自己写 gate 造成的那次更新**，否则就是自旋：
+// 探测失败时 reason 里带连续失败次数（「连续 12 次探测失败」），每轮都在变，
+// PatchPodCondition 每次都会真的写一次；这次写又触发 Pod 事件、把 CR 立刻重新入队，
+// 下一轮马上再探测 —— 探测频率从设计的 5 秒一次变成 reconcile 速度。
+//
+// 实跑数据（docker-desktop，单节点，2 副本）：一个版本从 Preflight 到 Idle 共 594 次
+// requeue_after，其中 Pod 加载的那 20 秒里探测了约 265 次，即 ~13 次/秒。
+// 后果不只是 API 压力：每次探测都会真的打到模型服务上，观察期采样拿到的分布被探测器污染，
+// 而探测本来就是「只读一下有没有 token」，不该变成压测。
+//
+// 注意判据不是「只放过 status 变化」——gate 本身就在 status 里。这里比的是
+// **去掉自己那条 condition 之后**的可观测状态：阶段、PodIP、容器就绪/重启/状态、别的 condition。
+// 控制器写 gate 引起的更新被滤掉，kubelet 引起的（容器 Running、Ready 翻转）照常放行。
+type podPredicate struct{}
+
+func (podPredicate) Create(event.CreateEvent) bool { return true }
+
+func (podPredicate) Delete(event.DeleteEvent) bool { return true }
+
+func (podPredicate) Generic(event.GenericEvent) bool { return true }
+
+func (podPredicate) Update(e event.UpdateEvent) bool {
+	oldPod, okOld := e.ObjectOld.(*corev1.Pod)
+	newPod, okNew := e.ObjectNew.(*corev1.Pod)
+	if !okOld || !okNew {
+		// 类型对不上不是我们能判断的场景，放行比静默丢掉安全。
+		return true
+	}
+	return podObservableState(oldPod) != podObservableState(newPod)
+}
+
+// podObservableState 把「控制器关心的 Pod 事实」拼成一个可比较的串。
+//
+// 只有这里列出来的字段变化才值得重排：它们要么改变就绪结论（容器就绪/重启/终止），
+// 要么改变容量或探测结论（PodIP、NodeName），要么改变路由（Phase、删除中）。
+func podObservableState(pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	var b strings.Builder
+	if pod.DeletionTimestamp != nil {
+		b.WriteString("deleting|")
+	}
+	b.WriteString(pod.Spec.NodeName)
+	b.WriteByte('|')
+	b.WriteString(string(pod.Status.Phase))
+	b.WriteByte('|')
+	b.WriteString(pod.Status.PodIP)
+	b.WriteByte('|')
+
+	for i := range pod.Status.ContainerStatuses {
+		cs := &pod.Status.ContainerStatuses[i]
+		fmt.Fprintf(&b, "%s:%t:%d:%s|", cs.Name, cs.Ready, cs.RestartCount, containerStateKey(cs))
+	}
+
+	for i := range pod.Status.Conditions {
+		c := &pod.Status.Conditions[i]
+		// 自己写的那条不算：它就是自旋的来源（见 podPredicate 的注释）。
+		if c.Type == corev1.PodConditionType(modelrolloutv1alpha1.ProbePassedCondition) {
+			continue
+		}
+		fmt.Fprintf(&b, "%s=%s|", c.Type, c.Status)
+	}
+	return b.String()
+}
+
+// containerStateKey 只取状态里稳定的部分：Running/Waiting/Terminated 与它们的原因。
+// 时间戳一律不进，否则容器一运行就每次心跳都「变化」。
+func containerStateKey(cs *corev1.ContainerStatus) string {
+	switch {
+	case cs.State.Running != nil:
+		return "running"
+	case cs.State.Waiting != nil:
+		return "waiting:" + cs.State.Waiting.Reason
+	case cs.State.Terminated != nil:
+		return fmt.Sprintf("terminated:%s:%d", cs.State.Terminated.Reason, cs.State.Terminated.ExitCode)
+	default:
+		return "unknown"
+	}
 }
 
 // controllerOwnerName 取 Pod 的 controller ownerReference 里 Kind 为本 CR 的名字。
@@ -253,5 +338,3 @@ func sameStrings(a, b []string) bool {
 	}
 	return true
 }
-
-

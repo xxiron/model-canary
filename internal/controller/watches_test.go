@@ -120,6 +120,117 @@ func TestNodePredicateOnlyWatchesCapacityLabel(t *testing.T) {
 	}
 }
 
+// ---- Pod ----
+
+// gatePod 造一个带 probe gate 的 Pod，用来验 Pod predicate。
+func gatePod(gateStatus corev1.ConditionStatus, reason string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "t-aaaaaaaaaaaa-0",
+			Namespace: "default",
+			Labels:    map[string]string{v1alpha1.LabelName: "t"},
+		},
+		Spec: corev1.PodSpec{NodeName: "n1"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			PodIP: "10.244.0.10",
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "vllm",
+				Ready: true,
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+			Conditions: []corev1.PodCondition{
+				{
+					Type:   corev1.PodConditionType(v1alpha1.ProbePassedCondition),
+					Status: gateStatus,
+					Reason: reason,
+				},
+				{Type: corev1.PodReady, Status: corev1.ConditionFalse},
+			},
+		},
+	}
+}
+
+// 控制器自己写 gate 造成的那次更新必须被滤掉。
+//
+// 探测失败时 reason 里带连续失败次数，每轮都在变，PatchPodCondition 每次都会真写一次。
+// 这次写如果又把 CR 入队，下一轮立刻再探测 —— 探测频率就等于 reconcile 频率。
+// 实跑里 Pod 加载的那 20 秒探测了约 265 次（~13 次/秒），这是自旋。
+func TestPodPredicateIgnoresOwnGateWrites(t *testing.T) {
+	p := podPredicate{}
+
+	old := gatePod(corev1.ConditionFalse, "连续 12 次探测失败，判未就绪：取模型 id：/v1/models 返回 HTTP 503")
+	newPod := old.DeepCopy()
+	// 这就是 PatchPodCondition 写进去的全部内容：状态没变，reason 的计数和探测时间变了。
+	newPod.Status.Conditions[0].Reason = "连续 13 次探测失败，判未就绪：取模型 id：/v1/models 返回 HTTP 503"
+	newPod.Status.Conditions[0].LastProbeTime = metav1.Now()
+
+	if p.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newPod}) {
+		t.Fatal("只改了控制器自己写的 gate condition，不能唤醒 reconcile，否则探测会自旋")
+	}
+}
+
+// kubelet 维护的 condition 变了要放行：gate 置 True 之后 kubelet 会把 PodReady 翻过来，
+// 稳态巡检和发布推进都要看这个。
+func TestPodPredicateAllowsKubeletConditionChange(t *testing.T) {
+	p := podPredicate{}
+
+	old := gatePod(corev1.ConditionTrue, "")
+	newPod := old.DeepCopy()
+	newPod.Status.Conditions[1].Status = corev1.ConditionTrue
+
+	if !p.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newPod}) {
+		t.Fatal("kubelet 的 PodReady 翻转必须放行")
+	}
+}
+
+// 容器就绪/重启、PodIP、阶段这些「控制器真正依赖的事实」变了必须放行。
+func TestPodPredicateAllowsRealStateChanges(t *testing.T) {
+	p := podPredicate{}
+	old := gatePod(corev1.ConditionFalse, "x")
+
+	cases := []struct {
+		name string
+		edit func(*corev1.Pod)
+		want bool
+	}{
+		{"容器变就绪", func(pod *corev1.Pod) { pod.Status.ContainerStatuses[0].Ready = false }, true},
+		{"重启次数变化", func(pod *corev1.Pod) { pod.Status.ContainerStatuses[0].RestartCount = 1 }, true},
+		{"容器 Waiting", func(pod *corev1.Pod) {
+			pod.Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+		}, true},
+		{"PodIP 变化", func(pod *corev1.Pod) { pod.Status.PodIP = "10.244.0.11" }, true},
+		{"Pod 阶段变化", func(pod *corev1.Pod) { pod.Status.Phase = corev1.PodPending }, true},
+		{"删除中", func(pod *corev1.Pod) { now := metav1.Now(); pod.DeletionTimestamp = &now }, true},
+		{"注解变化与本轮无关", func(pod *corev1.Pod) {
+			pod.Annotations = map[string]string{"x": "y"}
+		}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			newPod := old.DeepCopy()
+			tc.edit(newPod)
+			if got := p.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newPod}); got != tc.want {
+				t.Fatalf("want %v, got %v", tc.want, got)
+			}
+		})
+	}
+}
+
+// Pod 的创建/删除永远要放行：删除是「副本没了」的即时信号。
+func TestPodPredicateAllowsCreateAndDelete(t *testing.T) {
+	p := podPredicate{}
+	pod := gatePod(corev1.ConditionTrue, "")
+
+	if !p.Create(event.CreateEvent{Object: pod}) {
+		t.Fatal("Pod 创建必须放行")
+	}
+	if !p.Delete(event.DeleteEvent{Object: pod}) {
+		t.Fatal("Pod 删除必须放行")
+	}
+}
+
 // ---- Service ----
 
 func TestServicePredicateWatchesSelectorOnly(t *testing.T) {

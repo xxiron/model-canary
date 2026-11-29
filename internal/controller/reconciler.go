@@ -367,7 +367,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// 注意 watch 不替代 RequeueAfter：需要「等」的路径（阶段超时、观察期采样、传播延迟、
 	// 探测重试、Pending 重算、Failed TTL）仍然靠定时重排，见 3.3 与 12.6。
 	if r.Pods != nil && r.Pods.Client != nil {
-		b = b.Watches(&corev1.Pod{}, podPredicate())
+		b = b.Watches(&corev1.Pod{}, podToModelRollout(), builder.WithPredicates(podPredicate{}))
 	}
 	if r.Traffic != nil && r.Traffic.Client != nil {
 		b = b.Watches(&corev1.Service{}, serviceToModelRollout(), builder.WithPredicates(servicePredicate{}))

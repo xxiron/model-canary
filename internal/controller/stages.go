@@ -33,6 +33,7 @@ import (
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -891,15 +892,34 @@ func (r *Reconciler) podsFor(cr *modelrolloutv1alpha1.ModelRollout) *pod.Manager
 	return &pm
 }
 
-// probeModelID 取探测阶段缓存的模型 id（5.2：GET /v1/models 的第一个 id），
-// 预热请求体的 model 字段和它保持一致。
+// probeModelID 取预热请求体要用的模型 id，和探测阶段保持一致。
+//
+// 顺序：
+//  1. spec.runtime.model 写了就用它（多模型服务上唯一可靠的写法）；
+//  2. 否则取**本次发布 release** 的 Pod 观测到的 id。原来遍历整个 probeState
+//     取第一个非空值，map 迭代顺序是随机的，多副本 / 多 release 并存时
+//     预热可能打到别的版本的模型名上；
+//  3. 本次 release 还没有记录（首部署第一轮）才退到任意一条。
 func probeModelID(cr *modelrolloutv1alpha1.ModelRollout) string {
-	for _, st := range cr.Status.ProbeState {
-		if st.ModelID != "" {
-			return st.ModelID
+	if model := strings.TrimSpace(cr.Spec.Runtime.Model); model != "" {
+		return model
+	}
+
+	release := cr.Status.ActiveRelease
+	fallback := ""
+	for key, st := range cr.Status.ProbeState {
+		model := strings.TrimSpace(st.ModelID)
+		if model == "" {
+			continue
+		}
+		if release != "" && strings.HasPrefix(key, release+"/") {
+			return model
+		}
+		if fallback == "" {
+			fallback = model
 		}
 	}
-	return ""
+	return fallback
 }
 
 // podsOfRelease 列某个 release 的 Pod（含 terminating 的，5.1 要求它们继续占显存）。

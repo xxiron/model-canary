@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +60,8 @@ type fakeVLLM struct {
 	statusCode  int
 	emptyToken  bool
 	emptyModels bool
+	// modelIDs 是 /v1/models 要返回的 id 列表；nil 表示默认的一个 test-model。
+	modelIDs []string
 }
 
 func newFakeVLLM(t *testing.T) *fakeVLLM {
@@ -102,6 +105,13 @@ func (f *fakeVLLM) setEmptyModels(empty bool) {
 	f.emptyModels = empty
 }
 
+// setModelIDs 让 /v1/models 返回指定的多个 id，用来测「多模型必须显式指定」。
+func (f *fakeVLLM) setModelIDs(ids ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.modelIDs = ids
+}
+
 func (f *fakeVLLM) modelHitsCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -132,14 +142,33 @@ func (f *fakeVLLM) handleModels(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Lock()
 	f.modelHits++
 	empty := f.emptyModels
+	ids := slices.Clone(f.modelIDs)
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
-	if empty {
-		_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+	if len(ids) == 0 {
+		if empty {
+			_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"test-model","object":"model"}]}`))
 		return
 	}
-	_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"test-model","object":"model"}]}`))
+
+	body := struct {
+		Object string `json:"object"`
+		Data   []struct {
+			ID     string `json:"id"`
+			Object string `json:"object"`
+		} `json:"data"`
+	}{Object: "list"}
+	for _, id := range ids {
+		body.Data = append(body.Data, struct {
+			ID     string `json:"id"`
+			Object string `json:"object"`
+		}{ID: id, Object: "model"})
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 func (f *fakeVLLM) handleProbe(w http.ResponseWriter, r *http.Request) {
@@ -1289,4 +1318,60 @@ func smallestBody(t *testing.T, bodies [][]byte) []byte {
 		}
 	}
 	return small
+}
+
+// spec.runtime.model 写了就直接用，连 /v1/models 都不发。
+//
+// 多模型服务上这是唯一可靠的写法：/v1/models 的顺序由服务自己决定，
+// 取第一个等于随机挑一个，请求会静默打到错的模型上。
+func TestRuntimeModelSkipsDiscovery(t *testing.T) {
+	f := newFakeVLLM(t)
+	// 服务里其实有两个模型，但用户显式指定了，就不该再去问。
+	f.setModelIDs("qwen-0.5b", "qwen-7b")
+	ip, port := f.addr()
+
+	spec := testSpec(port)
+	spec.ProbeInitialDelaySeconds = 0
+	spec.Runtime.Model = "qwen-7b"
+
+	res := onlyResult(t, mustProbe(t, &Prober1{}, []*corev1.Pod{newPod("uid-1", "rel-a", 0, ip, port)}, spec, nil))
+	if !res.Ready {
+		t.Fatalf("应当就绪，实际未就绪：%s", res.Reason)
+	}
+	if got := f.modelHitsCount(); got != 0 {
+		t.Fatalf("/v1/models 被访问了 %d 次，显式指定 model 时不该再发现", got)
+	}
+
+	// 请求体里的 model 必须是用户指定的那个。
+	body := string(smallestBody(t, f.bodies()))
+	if !strings.Contains(body, `"model":"qwen-7b"`) {
+		t.Fatalf("请求体的 model 不是显式指定的值: %s", body)
+	}
+}
+
+// 服务返回多个模型 id 且用户没指定时，必须报错并把改法写清楚，不能猜一个。
+func TestMultipleModelIDsRequireExplicitModel(t *testing.T) {
+	f := newFakeVLLM(t)
+	f.setModelIDs("qwen-0.5b", "qwen-7b")
+	ip, port := f.addr()
+
+	spec := testSpec(port)
+	spec.ProbeInitialDelaySeconds = 0
+
+	res := onlyResult(t, mustProbe(t, &Prober1{}, []*corev1.Pod{newPod("uid-1", "rel-a", 0, ip, port)}, spec, nil))
+	if res.Ready {
+		t.Fatal("多模型且未指定 runtime.model 时不该判定就绪")
+	}
+	for _, want := range []string{"2 个模型", "qwen-0.5b", "qwen-7b", "spec.runtime.model"} {
+		if !strings.Contains(res.Reason, want) {
+			t.Fatalf("失败原因里缺 %q：%s", want, res.Reason)
+		}
+	}
+
+	// 补上 model 之后同一轮就能过。
+	spec.Runtime.Model = "qwen-0.5b"
+	res = onlyResult(t, mustProbe(t, &Prober1{}, []*corev1.Pod{newPod("uid-1", "rel-a", 0, ip, port)}, spec, nil))
+	if !res.Ready {
+		t.Fatalf("指定 model 后应当就绪，实际未就绪：%s", res.Reason)
+	}
 }

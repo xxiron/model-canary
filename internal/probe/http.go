@@ -22,7 +22,9 @@ package probe
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/xxiron/model-rollout/api/v1alpha1"
@@ -64,10 +66,12 @@ func readinessPath(spec v1alpha1.ModelRolloutSpec) string {
 	return v1alpha1.ReadinessPathChatCompletions
 }
 
-// fetchModelID 从 GET /v1/models 取模型 id（详细设计 5.2）。
+// fetchModelID 取模型 id（详细设计 5.2）。
 //
-// 取不到就本轮判未就绪，所以任何失败都原样返回。
-// 「多值怎么办」由 policy 决定，协议层只负责把列表拿回来。
+// 顺序（方案 3.2）：
+//  1. spec.runtime.model 写了就直接用，连 /v1/models 都不发——多模型服务上这是唯一可靠的写法；
+//  2. 没写才去发现，且**只接受恰好一个** id：返回多个时取第一个等于随机挑一个，
+//     请求会静默打到错的模型上，比报错难查得多。
 func (p *Prober1) fetchModelID(
 	ctx context.Context,
 	client *http.Client,
@@ -75,9 +79,20 @@ func (p *Prober1) fetchModelID(
 	base string,
 	spec v1alpha1.ModelRolloutSpec,
 ) (string, *probeError) {
+	if model := strings.TrimSpace(spec.Runtime.Model); model != "" {
+		return model, nil
+	}
+
 	ids, perr := protocol.ModelIDs(ctx, client, base, timeout, authTokenOf(spec))
 	if perr != nil {
 		return "", perr
+	}
+	if len(ids) > 1 {
+		return "", &probeError{
+			Kind: probeErrResponse,
+			Msg: fmt.Sprintf("服务返回了 %d 个模型 id（%s），无法确定该用哪一个；"+
+				"请在 spec.runtime.model 里显式指定", len(ids), strings.Join(ids, "、")),
+		}
 	}
 	return ids[0], nil
 }

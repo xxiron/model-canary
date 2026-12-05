@@ -34,7 +34,6 @@ import (
 	"github.com/xxiron/model-rollout/internal/clock"
 	"github.com/xxiron/model-rollout/internal/pod"
 	"github.com/xxiron/model-rollout/internal/probe"
-	"github.com/xxiron/model-rollout/internal/rollback"
 	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
@@ -60,7 +59,6 @@ type Reconciler struct {
 	Traffic  *traffic.Manager
 	Prober   probe.Prober
 	Analyzer analyze.Analyzer
-	Backer   *rollback.Rollbacker
 }
 
 // +kubebuilder:rbac:groups=modelrollout.model-rollout.io,resources=modelrollouts,verbs=get;list;watch;create;update;patch;delete

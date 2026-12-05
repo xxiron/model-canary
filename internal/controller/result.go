@@ -25,7 +25,6 @@ import (
 	"github.com/xxiron/model-rollout/internal/clock"
 	"github.com/xxiron/model-rollout/internal/pod"
 	"github.com/xxiron/model-rollout/internal/probe"
-	"github.com/xxiron/model-rollout/internal/rollback"
 	"github.com/xxiron/model-rollout/internal/traffic"
 )
 
@@ -92,7 +91,6 @@ func NewReconciler(mgr ctrl.Manager) *Reconciler {
 		// envtest 快进假时钟时它们仍按真实时间算，用例表现与生产不一致。
 		Prober:   &probe.Prober1{Now: clk.Now},
 		Analyzer: &analyze.Analyzer1{Clock: clk},
-		Backer:   &rollback.Rollbacker{},
 	}
 	// 9.1 的 status_write_total 从 StatusStore 内部打点，用回调接回来，
 	// 不让 StatusStore 反向依赖 Reconciler（见 StatusStore.OnWrite）。

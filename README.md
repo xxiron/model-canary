@@ -23,9 +23,9 @@ grep -r "ErrNotImplemented" internal/    # 写代码时要一个个替换掉，�
 | `internal/capacity` | CapacityPlanner（纯函数） | 5.1 |
 | `internal/pod` | PodManager、命名与哈希、缩容排序 | 2.4、6.2 |
 | `internal/traffic` | Service 与 selector、EndpointSlice 断言 | 4.3 |
-| `internal/probe` | ReadinessProbe（接口，测试里换 stub） | 5.2 |
+| `internal/probe` | ReadinessProbe（接口，测试里换 stub）、就绪判定编排 | 5.2 |
 | `internal/analyze` | Analyzer（接口，histogram 聚合） | 5.3 |
-| `internal/rollback` | Rollbacker 三步回滚 | 4.5 |
+| `internal/protocol` | 服务协议适配层：OpenAI 兼容协议与 /metrics 抓取 | 3.1、3.2 |
 | `internal/clock` | 时间注入（Real / Fake） | 第 10 节 |
 | `internal/webhook/v1alpha1` | mutating 清洗、validating 校验 | 8.3 |
 

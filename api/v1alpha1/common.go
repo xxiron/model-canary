@@ -66,6 +66,9 @@ const (
 	ReasonReadinessTimeout     = "ReadinessTimeout"
 	ReasonWarmupFailed         = "WarmupFailed"
 	ReasonAnalysisFailed       = "AnalysisFailed"
+	// ReasonAnalysisInconclusive：观察期到期但有效采样点不够，无法下结论。
+	// 它不是失败：证据不足不判失败（方案 2 节），处置是放行 + 告警 + 允许人工回滚。
+	ReasonAnalysisInconclusive = "AnalysisInconclusive"
 	ReasonPropagationTimeout   = "PropagationTimeout"
 	ReasonProbeUnreachable     = "ProbeUnreachable"
 	ReasonRevisionCollision    = "RevisionCollision"

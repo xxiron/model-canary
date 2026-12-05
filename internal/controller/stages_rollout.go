@@ -720,6 +720,13 @@ func (r *Reconciler) runAnalysis(
 		return ReconcileResult{}, err
 	}
 
+	// 方案 2 节：analysis.enabled=false 表示整段跳过，连 /metrics 都不抓。
+	// 与「metrics 置空」不同：置空仍然会去抓，只是没有判据；这里是连抓都不抓，
+	// 面向的正是「服务根本没暴露 /metrics」的场景。
+	if !cr.Spec.Analysis.EnabledOrDefault() {
+		return r.finishAnalysisPass(ctx, cr, rev)
+	}
+
 	// 采样对象是 selector 当前指向的 release 中 gate 为 True 的 Pod（5.3）。
 	sampling := make([]*corev1.Pod, 0, 4)
 	for _, p := range r.livePodsOfRelease(ctx, cr, rev.Release) {
@@ -729,7 +736,7 @@ func (r *Reconciler) runAnalysis(
 	}
 	if len(sampling) == 0 {
 		// 5.3：没有 gate 为 True 的 Pod → 本点无效。
-		return r.analysisRequeue(ctx, cr, nil, false)
+		return r.analysisRequeue(ctx, cr, rev, nil, false)
 	}
 
 	rules := cr.Spec.Analysis.Metrics
@@ -746,7 +753,7 @@ func (r *Reconciler) runAnalysis(
 
 	discard := !sample.Collected && state.ValidSamples == 0 && state.LastVerdict == ""
 	if discard {
-		return r.analysisRequeue(ctx, cr, state, false)
+		return r.analysisRequeue(ctx, cr, rev, state, false)
 	}
 
 	verdict := r.Analyzer.Judge(sample, rules)
@@ -795,34 +802,12 @@ func (r *Reconciler) runAnalysis(
 	// 5.3：观察期按时间到期，不按点数凑满。
 	if r.analysisExpired(cr) {
 		if state.ValidSamples < minValidSamples {
-			// 少于 3 个点无法下结论，按不通过处理。
-			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
-				fmt.Sprintf("观察期结束但只有 %d 个有效采样点，无法下结论，按不通过处理", state.ValidSamples))
-			next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
-				AutoRollback: cr.Spec.AutoRollback,
-			})
-			if nerr != nil {
-				return ReconcileResult{}, nerr
-			}
-			return r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonAnalysisFailed)
+			// 证据不足不判失败（方案 2 节）：放行 + 告警，让人工决定要不要回滚。
+			// 这里**不是**「按不通过处理」——把「没测到」当成「测到不合格」，
+			// 会让一次指标端点配错变成一次误回滚，而回滚重建权重要几十分钟。
+			return r.finishAnalysisInconclusive(ctx, cr, rev, state.ValidSamples)
 		}
-
-		// 通过：同一轮缩旧到 0、落 stable*、Promoted（4.3）。
-		// 注意先记下旧 release：promote 会把 stableRelease 改成新版本。
-		oldStable := cr.Status.StableRelease
-		if err := r.promote(ctx, cr); err != nil {
-			return ReconcileResult{}, err
-		}
-		if oldStable != "" && oldStable != rev.Release {
-			if err := r.shrinkRelease(ctx, cr, oldStable, 0); err != nil {
-				return ReconcileResult{}, err
-			}
-		}
-		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisPassedEvent{})
-		if nerr != nil {
-			return ReconcileResult{}, nerr
-		}
-		return r.transition(ctx, cr, next, "")
+		return r.finishAnalysisPass(ctx, cr, rev)
 	}
 
 	return ReconcileResult{Requeue: true, AfterSeconds: analysisSampleSeconds, Progressed: true}, nil
@@ -831,11 +816,69 @@ func (r *Reconciler) runAnalysis(
 // minValidSamples 是「能下结论」的最小有效点数（5.3：少于 3 个点无法下结论）。
 const minValidSamples int32 = 3
 
+// lastVerdictInconclusive 是「证据不足、无法下结论」的结论值。
+//
+// 记在 analysisState 而不是新增一条 Condition：详细设计 12.4 明确 conditions 只有
+// CapacityAvailable / ServiceReady / Degraded 三条，为一次发布的观察结论再加第四条
+// 会污染所有 `kubectl get mr -o yaml` 的阅读路径，而 analysisState 本来就是它的归属。
+const lastVerdictInconclusive = "inconclusive"
+
+// finishAnalysisPass 是「分析通过」的收尾：缩旧到 0、落 stable*、转 Promoted（4.3）。
+func (r *Reconciler) finishAnalysisPass(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+	rev modelrolloutv1alpha1.ModelRevision,
+) (ReconcileResult, error) {
+	// 先记下旧 release：promote 会把 stableRelease 改成新版本。
+	oldStable := cr.Status.StableRelease
+	if err := r.promote(ctx, cr); err != nil {
+		return ReconcileResult{}, err
+	}
+	if oldStable != "" && oldStable != rev.Release {
+		if err := r.shrinkRelease(ctx, cr, oldStable, 0); err != nil {
+			return ReconcileResult{}, err
+		}
+	}
+	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisPassedEvent{})
+	if err != nil {
+		return ReconcileResult{}, err
+	}
+	return r.transition(ctx, cr, next, "")
+}
+
+// finishAnalysisInconclusive 处理「观察期到期但证据不足」。
+//
+// 处置是**放行 + 告警**（方案 2 节）：证据不足不构成失败判定。
+// 把「没测到」当成「测到不合格」会让一次指标端点配错变成一次误回滚，
+// 而回滚要重建权重、耗时以十分钟计。代价是发布可能带着没人验过的版本上线，
+// 所以必须留痕：写 analysisState.lastVerdict=inconclusive、发 Warning、并提示人工回滚。
+func (r *Reconciler) finishAnalysisInconclusive(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+	rev modelrolloutv1alpha1.ModelRevision,
+	samples int32,
+) (ReconcileResult, error) {
+	_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisInconclusive,
+		fmt.Sprintf("观察期结束但只有 %d 个有效采样点（下限 %d），证据不足，无法判定性能是否回退。"+
+			"按放行处理并保留现场：请确认服务与指标端点后人工复核；确认有问题请手动回滚", samples, minValidSamples))
+
+	if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if st.AnalysisState == nil {
+			st.AnalysisState = &modelrolloutv1alpha1.AnalysisState{}
+		}
+		st.AnalysisState.LastVerdict = lastVerdictInconclusive
+	}); err != nil {
+		return ReconcileResult{}, err
+	}
+	return r.finishAnalysisPass(ctx, cr, rev)
+}
+
 // analysisRequeue 在「本点无效 / 本点丢弃」时按 5.3 的间隔重排。
 // state 为 nil 表示本轮不动 analysisState；非 nil 时把它写回去（新 Pod 场景要把基线记下来）。
 func (r *Reconciler) analysisRequeue(
 	ctx context.Context,
 	cr *modelrolloutv1alpha1.ModelRollout,
+	rev modelrolloutv1alpha1.ModelRevision,
 	state *modelrolloutv1alpha1.AnalysisState,
 	progressed bool,
 ) (ReconcileResult, error) {
@@ -847,23 +890,16 @@ func (r *Reconciler) analysisRequeue(
 		}
 	}
 	if r.analysisExpired(cr) {
-		// 到期但没攒够有效点：按不通过处理（5.3）。
+		// 到期还没攒够证据：同样不判失败，放行 + 告警（见 finishAnalysisInconclusive）。
+		// 已经够 3 个点的按通过收尾——补出来的 Pod 没有新样本不代表之前的结论失效。
 		samples := int32(0)
 		if cr.Status.AnalysisState != nil {
 			samples = cr.Status.AnalysisState.ValidSamples
 		}
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
-			fmt.Sprintf("观察期结束但只有 %d 个有效采样点，无法下结论，按不通过处理", samples))
-		next, err := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
-			AutoRollback: cr.Spec.AutoRollback,
-		})
-		if err != nil {
-			return ReconcileResult{}, err
+		if samples < minValidSamples {
+			return r.finishAnalysisInconclusive(ctx, cr, rev, samples)
 		}
-		if next == modelrolloutv1alpha1.PhaseAnalysis {
-			return ReconcileResult{Requeue: true, AfterSeconds: analysisSampleSeconds}, nil
-		}
-		return r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonAnalysisFailed)
+		return r.finishAnalysisPass(ctx, cr, rev)
 	}
 	return ReconcileResult{Requeue: true, AfterSeconds: analysisSampleSeconds, Progressed: progressed}, nil
 }

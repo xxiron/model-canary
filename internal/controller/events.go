@@ -76,9 +76,14 @@ func (e *EventRecorder) Emit(obj runtime.Object, reason, message string) error {
 
 	key := kind + "/" + ns + "/" + name + "/" + reason
 	if !e.shouldEmit(key) {
+		// 9.1 的 suppressed 维度：被 5 分钟去重压掉的也要计一次，
+		// 否则「去重到底压了多少」永远看不出来。实跑时发现这里从未打点，
+		// event_total 一直是空的。
+		e.observe(reason, true)
 		return nil
 	}
 
+	e.observe(reason, false)
 	e.Recorder.Event(obj, corev1.EventTypeNormal, reason, message)
 	return nil
 }
@@ -92,9 +97,11 @@ func (e *EventRecorder) EmitWarning(obj runtime.Object, reason, message string) 
 
 	key := kind + "/" + ns + "/" + name + "/w/" + reason
 	if !e.shouldEmit(key) {
+		e.observe(reason, true)
 		return nil
 	}
 
+	e.observe(reason, false)
 	e.Recorder.Event(obj, corev1.EventTypeWarning, reason, message)
 	return nil
 }

@@ -196,6 +196,32 @@ func TestRolledBackRecordsResultAndSource(t *testing.T) {
 	})
 }
 
+// Event 走 Emit 时必须喂 event_total：emitted 与 suppressed 各计一边。
+//
+// 这条是实跑发现的：observe 一直只被单测直接调用，Emit / EmitWarning 两条真实路径
+// 都没有调它，于是 /metrics 上连 event_total 这个 family 都不存在。
+func TestEventRecorderFeedsEventTotal(t *testing.T) {
+	cr := newTestCR(fixtureName, fixtureNamespace)
+	f := newStageFixture(t, cr)
+
+	reason := v1alpha1.ReasonProbeUnreachable
+	beforeEmitted := testutil.ToFloat64(eventTotal.WithLabelValues(reason, "emitted"))
+	beforeSuppressed := testutil.ToFloat64(eventTotal.WithLabelValues(reason, "suppressed"))
+
+	rec := NewEventRecorder(f.rec, f.clk.Now)
+	// 第一次发出去，紧接着两次被 5 分钟窗口压掉。
+	_ = rec.EmitWarning(cr, reason, "第一次")
+	_ = rec.EmitWarning(cr, reason, "第二次")
+	_ = rec.EmitWarning(cr, reason, "第三次")
+
+	if got := testutil.ToFloat64(eventTotal.WithLabelValues(reason, "emitted")); got != beforeEmitted+1 {
+		t.Fatalf("emitted 计数 = %v，应为 %v", got, beforeEmitted+1)
+	}
+	if got := testutil.ToFloat64(eventTotal.WithLabelValues(reason, "suppressed")); got != beforeSuppressed+2 {
+		t.Fatalf("suppressed 计数 = %v，应为 %v", got, beforeSuppressed+2)
+	}
+}
+
 // 走一遍完整首部署，确认 9.1 的发布类指标真的被喂上了。
 //
 // 断言方式说明：直方图没法用 testutil.ToFloat64 取值，用 CollectAndCount 又只能数

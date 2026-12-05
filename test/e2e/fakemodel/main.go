@@ -101,8 +101,8 @@ type server struct {
 	modelID    string
 	tokenDelay time.Duration
 
-	readyAt  atomic.Int64 // UnixNano；0 表示已就绪
-	failing  atomic.Bool  // true 时推理接口返回 500，模拟服务端故障
+	readyAt   atomic.Int64 // UnixNano；0 表示已就绪
+	failing   atomic.Bool  // true 时推理接口返回 500，模拟服务端故障
 	synthTTFT atomic.Int64 // 后台造观测点用的 TTFT（纳秒）
 
 	mu       sync.Mutex
@@ -279,11 +279,11 @@ func (s *server) handleAdminSet(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleAdminState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, map[string]any{
-		"ready":           s.ready(),
-		"failing":         s.failing.Load(),
-		"ttft_ms":         time.Duration(s.synthTTFT.Load()).Milliseconds(),
-		"probe_requests":  s.probes.Load(),
-		"token_delay_ms":  s.tokenDelay.Milliseconds(),
+		"ready":          s.ready(),
+		"failing":        s.failing.Load(),
+		"ttft_ms":        time.Duration(s.synthTTFT.Load()).Milliseconds(),
+		"probe_requests": s.probes.Load(),
+		"token_delay_ms": s.tokenDelay.Milliseconds(),
 	})
 }
 

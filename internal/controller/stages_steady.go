@@ -497,6 +497,7 @@ func (r *Reconciler) abortScaleIn(
 		st.ActiveRevision = ""
 		st.ActiveRelease = ""
 		st.ActiveTemplate = nil
+		st.ActiveRuntime = nil
 	}); err != nil {
 		return ReconcileResult{}, err
 	}
@@ -671,6 +672,7 @@ func (r *Reconciler) runPromoted(
 		st.ActiveRevision = ""
 		st.ActiveRelease = ""
 		st.ActiveTemplate = nil
+		st.ActiveRuntime = nil
 	}); err != nil {
 		return ReconcileResult{}, err
 	}
@@ -755,6 +757,7 @@ func (r *Reconciler) runRolledBack(
 		st.ActiveRevision = ""
 		st.ActiveRelease = ""
 		st.ActiveTemplate = nil
+		st.ActiveRuntime = nil
 	}); err != nil {
 		return ReconcileResult{}, err
 	}
@@ -875,6 +878,7 @@ func (r *Reconciler) runFailed(
 			}
 			st.ActiveRelease = ""
 			st.ActiveTemplate = nil
+			st.ActiveRuntime = nil
 		}); err != nil {
 			return ReconcileResult{}, err
 		}
@@ -916,6 +920,7 @@ func (r *Reconciler) exitFailed(
 		st.ActiveRevision = ""
 		st.ActiveRelease = ""
 		st.ActiveTemplate = nil
+		st.ActiveRuntime = nil
 	}); err != nil {
 		return ReconcileResult{}, err
 	}

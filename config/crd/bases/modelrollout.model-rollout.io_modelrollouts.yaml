@@ -355,6 +355,34 @@ spec:
               activeRevision:
                 description: ActiveRevision 是本次发布的权重 digest，进 Preflight 写，回 Idle 前清。
                 type: string
+              activeRuntime:
+                description: |-
+                  ActiveRuntime 是本次发布用到的运行配置快照，与 ActiveTemplate 同时写、同时清。
+
+                  快照的意义是回滚可重现：回滚时用的是 stableRuntime，不是当时的 spec。
+                  用户在被拒绝的发布期间改了 spec（比如换了 model），回滚不该跟着用新值。
+                properties:
+                  authSecretHash:
+                    description: |-
+                      AuthSecretHash 是 Secret 里 token 的 sha256 十六进制值。
+
+                      存哈希而不是明文，是为了能回答「回滚要用的凭据还是当初那个吗」。
+                      只存引用的话，Secret 在发布期间被改过就检测不出来，回滚会静默用新凭据，
+                      而「可重现」正是快照存在的理由。
+                    type: string
+                  authSecretRef:
+                    description: AuthSecretRef 是 Secret 名（只存引用，不存明文）。
+                    type: string
+                  model:
+                    description: Model 是发布时使用的模型 id。留空表示由探测发现，回滚时重新发现。
+                    type: string
+                  performanceProbeEnabled:
+                    description: PerformanceProbeEnabled 是发布时的性能门栏开关。
+                    type: boolean
+                  protocol:
+                    description: Protocol 是发布时使用的协议。
+                    type: string
+                type: object
               activeTemplate:
                 description: ActiveTemplate 是本次发布的模板，失败时留给自愈拉起用（详细设计 4.7、12.7）。
                 type: object
@@ -589,6 +617,30 @@ spec:
               stableRevision:
                 description: StableRevision 是当前稳定版本的权重 digest。
                 type: string
+              stableRuntime:
+                description: StableRuntime 是稳定版本的运行配置快照。回滚与重建都读它。
+                properties:
+                  authSecretHash:
+                    description: |-
+                      AuthSecretHash 是 Secret 里 token 的 sha256 十六进制值。
+
+                      存哈希而不是明文，是为了能回答「回滚要用的凭据还是当初那个吗」。
+                      只存引用的话，Secret 在发布期间被改过就检测不出来，回滚会静默用新凭据，
+                      而「可重现」正是快照存在的理由。
+                    type: string
+                  authSecretRef:
+                    description: AuthSecretRef 是 Secret 名（只存引用，不存明文）。
+                    type: string
+                  model:
+                    description: Model 是发布时使用的模型 id。留空表示由探测发现，回滚时重新发现。
+                    type: string
+                  performanceProbeEnabled:
+                    description: PerformanceProbeEnabled 是发布时的性能门栏开关。
+                    type: boolean
+                  protocol:
+                    description: Protocol 是发布时使用的协议。
+                    type: string
+                type: object
               stableTemplate:
                 description: StableTemplate 是 stableRelease 对应的模板，扩容和回滚重建都用它，不用 spec.template。
                 type: object

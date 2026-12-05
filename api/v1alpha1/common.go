@@ -83,6 +83,9 @@ const (
 	ReasonNoAvailableReplica   = "NoAvailableReplica"
 	ReasonRollbackBlocked      = "RollbackBlocked"
 	ReasonAborted              = "Aborted"
+	// ReasonAuthSecretChanged：回滚要用的凭据已经和发布时不一样了。
+	// 继续回滚会拿一套不同的凭据发布，而且没有任何迹象，所以明确失败让人先恢复凭据。
+	ReasonAuthSecretChanged = "AuthSecretChanged"
 )
 
 // Condition 类型只有三个，见详细设计 12.4。不自造。

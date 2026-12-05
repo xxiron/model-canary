@@ -22,6 +22,8 @@ package controller
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -221,6 +223,14 @@ func (r *Reconciler) enterPreflight(
 	}
 
 	rolloutID := newRolloutID(r.now(), cryptorand.Reader)
+
+	// 4.2：运行配置快照在进 Preflight 时定格。读 Secret 失败直接返回错误，
+	// 不带半截快照进发布——凭据不可用的发布只会卡在探测阶段。
+	snapshot, err := r.runtimeSnapshotOf(ctx, cr)
+	if err != nil {
+		return err
+	}
+
 	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
 		if interruptStartedAt != nil {
 			st.InterruptWindowSeconds += int64(now.Sub(interruptStartedAt.Time) / time.Second)
@@ -241,6 +251,7 @@ func (r *Reconciler) enterPreflight(
 		st.ActiveRevision = rev.Digest
 		st.ActiveRelease = rev.Release
 		st.ActiveTemplate = raw
+		st.ActiveRuntime = snapshot
 		st.ObservedReplicas = cr.Spec.Replicas
 
 		// 12.7：lastFailedRevision 在 promote 成功或下次 Preflight 时清。
@@ -965,6 +976,15 @@ func (r *Reconciler) runRollingBack(
 		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed, reason)
 	}
 
+	// 回滚用的是 stableRuntime 里的凭据，不是当前 spec 的。如果那个 Secret 在发布期间
+	// 被改过或删了，继续回滚就会拿一套和当初不同的凭据去发布，而且没有任何迹象。
+	// 这里比对哈希，对不上就明确失败，让人先把凭据恢复回来（详细设计 4.2 的「可重现」）。
+	if err := r.verifyStableCredential(ctx, cr); err != nil {
+		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAuthSecretChanged, err.Error())
+		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
+			modelrolloutv1alpha1.ReasonAuthSecretChanged)
+	}
+
 	replicas := replicasOf(cr)
 	oldPods := r.livePodsOfRelease(ctx, cr, stableRev.Release)
 
@@ -1183,6 +1203,57 @@ func (r *Reconciler) runRebuilding(
 
 // ---- 发布链路的公共动作 ----
 
+// runtimeSnapshotOf 生成本次发布的运行配置快照（详细设计 4.2）。
+//
+// 比 spec.SnapshotOf 多做一件事：Secret 有引用时读它并算 sha256。
+// 只存哈希不存明文——哈希用来回答「回滚要用的还是这套凭据吗」，
+// 而明文一旦写进 status 就是凭据泄漏（etcd、kubectl get -o yaml、备份全都会带上）。
+func (r *Reconciler) runtimeSnapshotOf(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+) (*modelrolloutv1alpha1.RuntimeSnapshot, error) {
+	snap := cr.Spec.SnapshotOf()
+	if snap.AuthSecretRef == "" {
+		return snap, nil
+	}
+
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: cr.Namespace, Name: snap.AuthSecretRef}
+	if err := r.Get(ctx, key, &secret); err != nil {
+		return nil, fmt.Errorf("controller: 读取 spec.runtime.authSecretRef=%q: %w", snap.AuthSecretRef, err)
+	}
+	sum := sha256.Sum256(secret.Data[modelrolloutv1alpha1.AuthTokenKey])
+	snap.AuthSecretHash = hex.EncodeToString(sum[:])
+	return snap, nil
+}
+
+// verifyStableCredential 比对稳定版本的凭据哈希与当前 Secret 内容。
+//
+// 没有快照（老对象，升级前发布的）或发布时没配凭据时直接放行：
+// 不能因为缺少快照就把已有的回滚路径全部拒掉。
+func (r *Reconciler) verifyStableCredential(
+	ctx context.Context,
+	cr *modelrolloutv1alpha1.ModelRollout,
+) error {
+	snap := cr.Status.StableRuntime
+	if snap == nil || snap.AuthSecretRef == "" || snap.AuthSecretHash == "" {
+		return nil
+	}
+
+	var secret corev1.Secret
+	key := types.NamespacedName{Namespace: cr.Namespace, Name: snap.AuthSecretRef}
+	if err := r.Get(ctx, key, &secret); err != nil {
+		return fmt.Errorf("回滚要用的 Secret %q 已不可读（%v）。回滚会用这套凭据发布，凭据不可用时不继续；请恢复 Secret %q 后重试",
+			snap.AuthSecretRef, err, snap.AuthSecretRef)
+	}
+	sum := sha256.Sum256(secret.Data[modelrolloutv1alpha1.AuthTokenKey])
+	if hex.EncodeToString(sum[:]) != snap.AuthSecretHash {
+		return fmt.Errorf("回滚要用的 Secret %q 内容已经变了（与发布时的哈希不一致）。继续回滚会用一套和当初不同的凭据，而这不该被静默容忍；请把 Secret 恢复成发布时的内容，或确认无误后手动回滚到别的版本",
+			snap.AuthSecretRef)
+	}
+	return nil
+}
+
 // promote 把本次发布转正：写 stableRevision / stableRelease / stableTemplate /
 // stableTemplateHash，并清掉只属于「上一次失败」的字段（详细设计 4.2、4.3、12.7）。
 func (r *Reconciler) promote(
@@ -1211,6 +1282,13 @@ func (r *Reconciler) promote(
 		st.StableRelease = rev.Release
 		st.StableTemplate = raw
 		st.StableTemplateHash = rev.TemplateHash
+		// 4.2：stable* 与运行配置快照一起转正。回滚读的是 stableRuntime，
+		// 不是当时的 spec——发布后期用户可以改 spec（被 reject 挡在门外），
+		// 回滚跟着用新值就等于没快照。
+		if st.ActiveRuntime != nil {
+			snap := *st.ActiveRuntime
+			st.StableRuntime = &snap
+		}
 		if fingerprint != "" {
 			st.ObservedSpecHash = fingerprint
 		}

@@ -128,6 +128,47 @@ func (a AnalysisSpec) MetricsTarget(servicePort int32) (port int32, path string)
 	return int32(parsed), "/" + pathPart
 }
 
+// RuntimeSnapshot 是一次发布用到的运行配置快照（详细设计 4.2）。
+//
+// 只收**影响部署行为**的字段：协议、模型 id、鉴权引用、性能门栏开关。
+// 观测类配置（analysis.duration / metrics / endpoint）不进快照，也不进 spec 指纹——
+// 调监控配置不该触发一次发布，更不该让回滚回到「上一套监控参数」。
+type RuntimeSnapshot struct {
+	// Protocol 是发布时使用的协议。
+	// +optional
+	Protocol string `json:"protocol,omitempty"`
+
+	// Model 是发布时使用的模型 id。留空表示由探测发现，回滚时重新发现。
+	// +optional
+	Model string `json:"model,omitempty"`
+
+	// AuthSecretRef 是 Secret 名（只存引用，不存明文）。
+	// +optional
+	AuthSecretRef string `json:"authSecretRef,omitempty"`
+
+	// AuthSecretHash 是 Secret 里 token 的 sha256 十六进制值。
+	//
+	// 存哈希而不是明文，是为了能回答「回滚要用的凭据还是当初那个吗」。
+	// 只存引用的话，Secret 在发布期间被改过就检测不出来，回滚会静默用新凭据，
+	// 而「可重现」正是快照存在的理由。
+	// +optional
+	AuthSecretHash string `json:"authSecretHash,omitempty"`
+
+	// PerformanceProbeEnabled 是发布时的性能门栏开关。
+	// +optional
+	PerformanceProbeEnabled *bool `json:"performanceProbeEnabled,omitempty"`
+}
+
+// SnapshotOf 从 spec 生成运行配置快照（不含 Secret 哈希，那一步需要读集群）。
+func (s ModelRolloutSpec) SnapshotOf() *RuntimeSnapshot {
+	return &RuntimeSnapshot{
+		Protocol:                s.ProtocolOrDefault(),
+		Model:                   strings.TrimSpace(s.Runtime.Model),
+		AuthSecretRef:           strings.TrimSpace(s.Runtime.AuthSecretRef),
+		PerformanceProbeEnabled: s.PerformanceProbeEnabled,
+	}
+}
+
 // ValidateMetricsEndpoint 校验 analysis.endpoint 的写法，供 webhook 用。
 //
 // 校验放在这里而不是 webhook 里，是为了「解析」和「校验」共用同一套规则：

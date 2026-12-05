@@ -289,6 +289,17 @@ type ModelRolloutStatus struct {
 	// +optional
 	ActiveTemplate *runtime.RawExtension `json:"activeTemplate,omitempty"`
 
+	// ActiveRuntime 是本次发布用到的运行配置快照，与 ActiveTemplate 同时写、同时清。
+	//
+	// 快照的意义是回滚可重现：回滚时用的是 stableRuntime，不是当时的 spec。
+	// 用户在被拒绝的发布期间改了 spec（比如换了 model），回滚不该跟着用新值。
+	// +optional
+	ActiveRuntime *RuntimeSnapshot `json:"activeRuntime,omitempty"`
+
+	// StableRuntime 是稳定版本的运行配置快照。回滚与重建都读它。
+	// +optional
+	StableRuntime *RuntimeSnapshot `json:"stableRuntime,omitempty"`
+
 	// RolloutID 是一次发布的短随机串，进 Preflight 生成，进下一个发布类阶段重生成（详细设计 12.5）。
 	// +optional
 	RolloutID string `json:"rolloutID,omitempty"`

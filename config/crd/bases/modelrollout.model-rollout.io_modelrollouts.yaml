@@ -499,6 +499,15 @@ spec:
                   - revision
                   type: object
                 type: array
+              rollbackStartedAt:
+                description: |-
+                  RollbackStartedAt 是进入 RollingBack 的时刻，回滚耗时从它起算（9.1 的 rollback_duration_seconds）。
+
+                  自动回滚可能走 RollingBack → Rebuilding → RolledBack，进 Rebuilding 时 phaseStartedAt
+                  会被覆盖，所以回滚起点必须单独存一份，不能借用 phaseStartedAt。
+                  进 Preflight 和回 Idle 时清空。
+                format: date-time
+                type: string
               rolloutID:
                 description: RolloutID 是一次发布的短随机串，进 Preflight 生成，进下一个发布类阶段重生成（详细设计
                   12.5）。

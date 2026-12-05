@@ -249,6 +249,10 @@ func (in *ModelRolloutStatus) DeepCopyInto(out *ModelRolloutStatus) {
 		in, out := &in.RolloutStartedAt, &out.RolloutStartedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.RollbackStartedAt != nil {
+		in, out := &in.RollbackStartedAt, &out.RollbackStartedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.FailedSince != nil {
 		in, out := &in.FailedSince, &out.FailedSince
 		*out = (*in).DeepCopy()

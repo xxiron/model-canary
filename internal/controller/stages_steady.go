@@ -656,6 +656,9 @@ func (r *Reconciler) runPromoted(
 		StartedAt: cr.Status.RolloutStartedAt,
 		Result:    modelrolloutv1alpha1.ResultSucceeded,
 	}
+	// 幂等：历史里已经有这条记录时不再打点。否则「写历史成功、patch 失败」的重入
+	// 会把一次发布记成两次（9.1 的 rollout_total 是终局计数，不能虚高）。
+	alreadyRecorded := historyHasRecord(cr.Status.RevisionHistory, record)
 	if err := r.Status.AppendHistory(ctx, keyOf(cr), record, r.now()); err != nil {
 		return ReconcileResult{}, err
 	}
@@ -670,6 +673,11 @@ func (r *Reconciler) runPromoted(
 		st.ActiveTemplate = nil
 	}); err != nil {
 		return ReconcileResult{}, err
+	}
+
+	// 9.1：走到这里才算这次发布真的成了，记终局与耗时。
+	if !alreadyRecorded {
+		r.observeRolloutFinished(string(modelrolloutv1alpha1.ResultSucceeded), cr.Status.RolloutStartedAt, r.now())
 	}
 
 	next, err := r.SM.Next(modelrolloutv1alpha1.PhasePromoted, HistoryWrittenEvent{})
@@ -722,6 +730,8 @@ func (r *Reconciler) runRolledBack(
 		StartedAt: cr.Status.RolloutStartedAt,
 		Result:    result,
 	}
+	// 幂等：同 runPromoted，历史已有这条记录时不再打点。
+	alreadyRecorded := historyHasRecord(cr.Status.RevisionHistory, record)
 	if err := r.Status.AppendHistory(ctx, keyOf(cr), record, r.now()); err != nil {
 		return ReconcileResult{}, err
 	}
@@ -747,6 +757,19 @@ func (r *Reconciler) runRolledBack(
 		st.ActiveTemplate = nil
 	}); err != nil {
 		return ReconcileResult{}, err
+	}
+
+	// 9.1：回滚到终局，记结果（失败/人工中止）与两端耗时。
+	// rollback_duration_seconds 从进 RollingBack 起算，不从 RolloutStartedAt 起算：
+	// 自动回滚通常发生在观察期之后，用发布起点量会把观察期也算进回滚耗时。
+	if !alreadyRecorded {
+		now := r.now()
+		r.observeRolloutFinished(result, cr.Status.RolloutStartedAt, now)
+		source := "Auto"
+		if manual {
+			source = "Manual"
+		}
+		r.observeRollbackFinished(source, cr.Status.RollbackStartedAt, now)
 	}
 
 	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseRolledBack, HistoryWrittenEvent{})

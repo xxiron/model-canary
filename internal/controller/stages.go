@@ -733,6 +733,15 @@ func (r *Reconciler) setCapacityCondition(
 		return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionCapacityAvailable,
 			modelrolloutv1alpha1.ConditionTrue, "", "")
 	}
+	// 9.1：只在「从可用变为不可用、或原因变了」时计一次。
+	// 稳态巡检每 30 秒复核一次容量，无条件计数会让计数器涨成时间的函数，
+	// 而不是「被拒了几次」。
+	if reason != "" {
+		prev, ok := conditionOf(cr, modelrolloutv1alpha1.ConditionCapacityAvailable)
+		if !ok || prev.Status != modelrolloutv1alpha1.ConditionFalse || prev.Reason != reason {
+			r.observeCapacityRejected(reason)
+		}
+	}
 	return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionCapacityAvailable,
 		modelrolloutv1alpha1.ConditionFalse, reason, message)
 }

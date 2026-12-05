@@ -325,6 +325,14 @@ type ModelRolloutStatus struct {
 	// +optional
 	RolloutStartedAt *metav1.Time `json:"rolloutStartedAt,omitempty"`
 
+	// RollbackStartedAt 是进入 RollingBack 的时刻，回滚耗时从它起算（9.1 的 rollback_duration_seconds）。
+	//
+	// 自动回滚可能走 RollingBack → Rebuilding → RolledBack，进 Rebuilding 时 phaseStartedAt
+	// 会被覆盖，所以回滚起点必须单独存一份，不能借用 phaseStartedAt。
+	// 进 Preflight 和回 Idle 时清空。
+	// +optional
+	RollbackStartedAt *metav1.Time `json:"rollbackStartedAt,omitempty"`
+
 	// FailedSince 是进入 Failed 的时刻，TTL 从它起算。
 	// +optional
 	FailedSince *metav1.Time `json:"failedSince,omitempty"`

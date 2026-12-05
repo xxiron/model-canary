@@ -116,7 +116,7 @@ func NewTestScheme() *runtime.Scheme {
 // Reconciler.transition，它要发 Event；PodManager 与 TrafficManager 的 Namespace 是
 // 每个 CR 单独设的，但 Client 必须非 nil，否则一进 Preflight 就 panic。
 func NewTestReconciler(scheme *runtime.Scheme, c client.Client, clk clock.Clock) *Reconciler {
-	return &Reconciler{
+	r := &Reconciler{
 		Client:   c,
 		Scheme:   scheme,
 		Clock:    clk,
@@ -128,6 +128,9 @@ func NewTestReconciler(scheme *runtime.Scheme, c client.Client, clk clock.Clock)
 		Prober:   stubProber{ready: true},
 		Analyzer: stubAnalyzer{pass: true},
 	}
+	// 与 NewReconciler 保持一致：status 写的指标从 StatusStore 回调接回来。
+	r.Status.OnWrite = r.observeStatusWrite
+	return r
 }
 
 // stubProber 直接返回预设结论，不发 HTTP（详细设计第 10 节）。

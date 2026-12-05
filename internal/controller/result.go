@@ -74,7 +74,7 @@ func (r ReconcileResult) Result() ctrl.Result {
 func NewReconciler(mgr ctrl.Manager) *Reconciler {
 	clk := clock.Real{}
 
-	return &Reconciler{
+	r := &Reconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 		Clock:  clk,
@@ -94,6 +94,10 @@ func NewReconciler(mgr ctrl.Manager) *Reconciler {
 		Analyzer: &analyze.Analyzer1{Clock: clk},
 		Backer:   &rollback.Rollbacker{},
 	}
+	// 9.1 的 status_write_total 从 StatusStore 内部打点，用回调接回来，
+	// 不让 StatusStore 反向依赖 Reconciler（见 StatusStore.OnWrite）。
+	r.Status.OnWrite = r.observeStatusWrite
+	return r
 }
 
 // secondsToDuration 把秒数转成 Duration，0 表示不重排。

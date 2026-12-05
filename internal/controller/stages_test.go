@@ -116,6 +116,9 @@ func newStageFixture(t *testing.T, objs ...client.Object) *stageFixture {
 		Prober:   stubProber{ready: true},
 		Analyzer: stubAnalyzer{pass: true},
 	}
+	// 与 NewReconciler / NewTestReconciler 保持一致：status 写的指标从 StatusStore 回调接回来。
+	// 不接的话，用例里跑的发布流程不会产生 status_write_total，指标接线等于没被测到。
+	r.Status.OnWrite = r.observeStatusWrite
 
 	return &stageFixture{t: t, c: c, r: r, clk: clk, rec: rec}
 }

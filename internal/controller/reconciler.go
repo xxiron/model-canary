@@ -285,6 +285,16 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.Mo
 			st.FailedSince = nil
 			st.NodeSnapshot = nil
 		}
+		// 9.1：回滚耗时的起点。只有第一次进 RollingBack 才算数，
+		// RollingBack 内部的重入不改它（否则耗时会一直归零）。
+		if next == modelrolloutv1alpha1.PhaseRollingBack && prev != modelrolloutv1alpha1.PhaseRollingBack {
+			st.RollbackStartedAt = timePtrFrom(now)
+		}
+		// 发布起点和回滚起点都在 Preflight/Idle 处清：一次发布只有一段回滚，
+		// 不清理的话下一次发布量到的回滚耗时会从前一次算起。
+		if next == modelrolloutv1alpha1.PhasePreflight || next == modelrolloutv1alpha1.PhaseIdle {
+			st.RollbackStartedAt = nil
+		}
 	})
 	if err != nil {
 		return ReconcileResult{}, err

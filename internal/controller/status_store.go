@@ -53,6 +53,13 @@ type StatusStore struct {
 	//
 	// 为 nil 时退化用 Client（单测里 fake client 没有缓存，行为等价）。
 	Reader client.Reader
+
+	// OnWrite 是 status 写的旁路观察点（9.1 的 status_write_total）。
+	//
+	// 做成可空回调而不是让 StatusStore 直接依赖 Reconciler：它是唯一写入口，
+	// 反过来知道 Reconciler 的指标实现会变成循环依赖，单测里也要凭空造一个 Reconciler。
+	// 回调必须不返回错误、不修改任何状态——指标是旁路，写失败不该影响 status 本身。
+	OnWrite func(action string, err error)
 }
 
 // reader 返回重读用的 client。
@@ -72,6 +79,13 @@ func (s *StatusStore) Get(ctx context.Context, key types.NamespacedName) (*v1alp
 	return cr, nil
 }
 
+// notifyWrite 调一次 OnWrite；没装回调时什么也不做。
+func (s *StatusStore) notifyWrite(action string, err error) {
+	if s.OnWrite != nil {
+		s.OnWrite(action, err)
+	}
+}
+
 // Patch 按字段级 patch 写 status。
 //
 // 用 client.MergeFrom 生成 patch 而不是整对象 Update：merge patch 只带被改的字段，
@@ -81,6 +95,21 @@ func (s *StatusStore) Get(ctx context.Context, key types.NamespacedName) (*v1alp
 // 这样每次 409 重试都能基于最新的 resourceVersion 和最新的 status 重算，
 // 而不是把一个基于旧 status 算出的 patch 硬推上去。
 func (s *StatusStore) Patch(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.ModelRolloutStatus)) error {
+	return s.patch(ctx, key, "patch", mutate)
+}
+
+// patch 是 Patch 与 AppendHistory 共用的实现，action 只用于指标区分（patch / history）。
+//
+// 用命名返回值 + defer 统一打点：函数里有多条 return 路径（409 重试、读失败、写失败），
+// 逐条加打点会漏掉新增的分支，defer 只写一次。
+func (s *StatusStore) patch(
+	ctx context.Context,
+	key types.NamespacedName,
+	action string,
+	mutate func(*v1alpha1.ModelRolloutStatus),
+) (err error) {
+	defer func() { s.notifyWrite(action, err) }()
+
 	const maxAttempts = 5
 
 	var lastErr error
@@ -144,7 +173,7 @@ func (s *StatusStore) AppendHistory(
 	record v1alpha1.RevisionRecord,
 	now time.Time,
 ) error {
-	return s.Patch(ctx, key, func(st *v1alpha1.ModelRolloutStatus) {
+	return s.patch(ctx, key, "history", func(st *v1alpha1.ModelRolloutStatus) {
 		if historyHasRecord(st.RevisionHistory, record) {
 			return
 		}

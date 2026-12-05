@@ -165,6 +165,11 @@ func (r *Reconciler) anyPodStillLoading(
 //
 // 可服务只看 gate（详细设计 5.2）：注入 readinessGates 之后 kubelet 会把 Ready 与 gate 对齐，
 // 两者不独立，显式判 gate 更直接。切流断言、可用副本统计、回滚判据全部用 gate。
+//
+// 阶段推进**不读**容器 Ready、也不读 Pod 的 Ready condition：唯一例外是探测降级分支
+// （连续传输层失败后按 containerStatuses.ready 兜底，见 probe.failed）。这条口径要守住，
+// 否则「就绪」会有两套判据：一套是我们的探测，一套是 kubelet 的容器检查，
+// 前者能覆盖「进程活着但推理不可用」，后者不能。
 func readyCount(pods []*corev1.Pod) int32 {
 	var n int32
 	for _, p := range pods {

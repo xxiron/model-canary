@@ -258,7 +258,16 @@ func (p *Prober1) probePod(
 		return p.failed(key, &st, res, &probeError{Kind: probeErrResponse, Msg: "探测一响应 200 但没有 token"}, containerReady, restarted)
 	}
 
-	// ---- 5. 探测二：512 token 输入，max_tokens=1，判首 token 延迟 ----
+	// ---- 5. 探测二：首 token 延迟验收（可用 performanceProbeEnabled 关掉） ----
+	//
+	// 关掉之后就绪判据只剩「探测一返回 200 且有 token」。
+	// TTFT 记 0 而不是沿用上一轮的值：这一轮根本没测，status 里留一个旧数字
+	// 会让人以为它是本次结果。
+	if !spec.PerformanceProbeEnabledOrDefault() {
+		return p.succeeded(key, &st, res, 0)
+	}
+
+	// 探测二：512 token 输入，max_tokens=1，判首 token 延迟
 	body, ttft, perr := p.postProbe(ctx, client, timeout, base, spec, st.ModelID, probeTwoText())
 	if perr != nil {
 		return p.failed(key, &st, res, withPrefix(perr, "探测二："), containerReady, restarted)

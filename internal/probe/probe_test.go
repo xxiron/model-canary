@@ -1320,6 +1320,53 @@ func smallestBody(t *testing.T, bodies [][]byte) []byte {
 	return small
 }
 
+// performanceProbeEnabled=false 时只要求「200 且有 token」，不判首 token 延迟。
+//
+// 构造方式：探测二的 prompt 有 512 token，请求体明显更大，按 body 长度区分两次探测。
+// 大的那次拖到阈值以上，小的立刻返回。
+func TestPerformanceProbeDisabledOnlyRequiresToken(t *testing.T) {
+	newServer := func(t *testing.T, slowSecondProbe bool) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m1"}]}`))
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			if slowSecondProbe && len(body) > 1024 {
+				time.Sleep(700 * time.Millisecond)
+			}
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	run := func(t *testing.T, srv *httptest.Server, performanceEnabled bool) ProbeResult {
+		t.Helper()
+		addr := srv.Listener.Addr().(*net.TCPAddr)
+		ip, port := addr.IP.String(), int32(addr.Port)
+		spec := testSpec(port)
+		spec.ProbeInitialDelaySeconds = 0
+		spec.ReadinessTTFTMillis = 500
+		spec.PerformanceProbeEnabled = &performanceEnabled
+		return onlyResult(t, mustProbe(t, &Prober1{}, []*corev1.Pod{newPod("uid-1", "rel-a", 0, ip, port)}, spec, nil))
+	}
+
+	// 门栏开着：探测二慢，判未就绪。
+	srv := newServer(t, true)
+	if res := run(t, srv, true); res.Ready {
+		t.Fatalf("TTFT 超过阈值且门栏开着时不该就绪：%s", res.Reason)
+	}
+
+	// 门栏关掉：只要探测一拿到 token 就算就绪，探测二不再发。
+	if res := run(t, srv, false); !res.Ready {
+		t.Fatalf("关掉性能门栏后应当就绪，实际未就绪：%s", res.Reason)
+	} else if res.TTFTMilli != 0 {
+		t.Fatalf("关掉门栏时 TTFT 应记 0（本轮没测），实际 %d", res.TTFTMilli)
+	}
+}
+
 // spec.runtime.model 写了就直接用，连 /v1/models 都不发。
 //
 // 多模型服务上这是唯一可靠的写法：/v1/models 的顺序由服务自己决定，

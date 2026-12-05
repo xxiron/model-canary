@@ -752,10 +752,8 @@ func (r *Reconciler) runAnalysis(
 
 	rules := cr.Spec.Analysis.Metrics
 
-	// 采样端口取 spec.servicePort（CR2 #9）。Analyzer1 是跨 CR 共用的单例，
-	// 所以每轮采样前注入一次；不注入就固定打 8000，servicePort 配成别的值必然全点失败。
-	r.injectAnalyzerPort(cr)
-	sample := r.Analyzer.Sample(ctx, sampling, rules)
+	// 采样端点按 CR 传参（servicePort + analysis.endpoint），不注入单例。
+	sample := r.Analyzer.SampleWithTarget(ctx, sampling, analyzeTarget(cr), rules)
 
 	state := &modelrolloutv1alpha1.AnalysisState{}
 	if cr.Status.AnalysisState != nil {

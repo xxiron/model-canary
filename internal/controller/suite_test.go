@@ -161,7 +161,7 @@ type stubAnalyzer struct {
 
 var _ analyze.Analyzer = stubAnalyzer{}
 
-func (s stubAnalyzer) Sample(_ context.Context, _ []*corev1.Pod, _ []modelrolloutv1alpha1.MetricRule) analyze.Sample {
+func (s stubAnalyzer) SampleWithTarget(_ context.Context, _ []*corev1.Pod, _ analyze.Target, _ []modelrolloutv1alpha1.MetricRule) analyze.Sample {
 	return analyze.Sample{Collected: true}
 }
 

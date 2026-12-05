@@ -58,10 +58,22 @@ var (
 
 // Analyzer 是观察期分析器的接口形态，Reconciler 只依赖它（详细设计 6.1、第 10 节）。
 type Analyzer interface {
-	// Sample 对 selector 指向的 release 中 gate 为 True 的 Pod 各拉一次 /metrics。
-	Sample(ctx context.Context, pods []*corev1.Pod, rules []v1alpha1.MetricRule) Sample
+	// SampleWithTarget 对 selector 指向的 release 中 gate 为 True 的 Pod 各拉一次 /metrics。
+	//
+	// target 是本次采样要打的端口与路径，**必须由调用方按 CR 传进来**：
+	// Analyzer1 是跨 CR 共用的单例，把端口存在实例字段上就意味着并发调用会串值
+	// （A 的 servicePort 打到 B 的 Pod 上）。这个参数就是为了消掉那个字段。
+	SampleWithTarget(ctx context.Context, pods []*corev1.Pod, target Target, rules []v1alpha1.MetricRule) Sample
 	// Judge 按阈值判定一个采样点，返回结论。
 	Judge(sample Sample, rules []v1alpha1.MetricRule) Verdict
+}
+
+// Target 是一次采样要打的指标端点。
+type Target struct {
+	// Port 是指标端口。0 表示用 v1alpha1.DefaultServicePort。
+	Port int32
+	// Path 是指标路径。空表示 /metrics。
+	Path string
 }
 
 // Sample 是一次采样。
@@ -92,13 +104,6 @@ type Analyzer1 struct {
 	Clock clock.Clock
 	// Client 是拉 /metrics 用的 HTTP 客户端，nil 时用内置的受控客户端。
 	Client *http.Client
-	// MetricsPort 是拉 /metrics 的端口。0 表示用 v1alpha1.DefaultServicePort。
-	// Reconciler 在调用 Sample 前按 CR 的 spec.servicePort 设置它。
-	//
-	// Analyzer1 是单例，所以这里存的是「最近一次设置的 CR 的端口」——
-	// 单 worker 串行调用时不冲突；若将来把 MaxConcurrentReconciles 调大，
-	// 必须改成通过 Sample 参数或 pod 注解传递（Sample 的签名受接口约束，改不了）。
-	MetricsPort int32
 
 	// mu 保护 prev 和 gen。Reconciler 可能并发调用 Sample，同一份差分状态不能被
 	// 两个采样点同时读改写，否则两次采样会从同一个基线出发重复计数。
@@ -144,7 +149,7 @@ type podSample struct {
 // 抓取最长 4 秒、还要等分片，持锁做 IO 会让并发调用排队；串行时间还会叠乘。
 // 代价是两次并发采样可能从同一个基线出发，这是可以接受的：调用方本来就按
 // 11~13 秒一个点串行采样，并发只发生在同一轮的重复调用上。
-func (a *Analyzer1) Sample(ctx context.Context, pods []*corev1.Pod, rules []v1alpha1.MetricRule) Sample {
+func (a *Analyzer1) SampleWithTarget(ctx context.Context, pods []*corev1.Pod, target Target, rules []v1alpha1.MetricRule) Sample {
 	now := a.now()
 
 	// 没有 gate 为 True 的 Pod：本点记无效，validSamples 不加、超标计数不动（详细设计 5.3）。
@@ -160,7 +165,7 @@ func (a *Analyzer1) Sample(ctx context.Context, pods []*corev1.Pod, rules []v1al
 	baseline, generation := a.baselineSnapshot()
 
 	// 2. 抓取在锁外做。
-	scraped, err := a.scrapeAll(ctx, pods)
+	scraped, err := a.scrapeAll(ctx, pods, target)
 	if err != nil {
 		// 拉不到数据：这个点不达标。基线不动，让下一个成功点覆盖整个空档，
 		// 否则失败期间的请求会从分布里凭空消失。
@@ -226,13 +231,29 @@ func clonePrev(prev map[string]*podSample) map[string]*podSample {
 	return out
 }
 
-// metricsPort 返回拉 /metrics 的端口。
-// Reconciler 按 CR 的 spec.servicePort 注入 MetricsPort（详细设计 2.2），
+// metricsPort 返回拉 /metrics 的端口（详细设计 2.2）。
+// 端口与路径都由调用方按 CR 传进来，实例上不存任何「最近一次的 CR 配置」。
 // 走 api 包的同一个 helper，保证和 probe / warmup 的口径完全一致（CR 第 2 轮 #9）。
-// MetricsPort 为 0（没注入）时 helper 退回 v1alpha1.DefaultServicePort；采样只看 Pod，
+// target.Port 为 0 时退回 v1alpha1.DefaultServicePort；采样只看 Pod，
 // 没有模板可参考，所以传 nil。
-func (a *Analyzer1) metricsPort() int32 {
-	return v1alpha1.ServicePortOf(nil, a.MetricsPort)
+func metricsPort(target Target) int32 {
+	return v1alpha1.ServicePortOf(nil, target.Port)
+}
+
+// targetPath 返回指标路径，空表示 /metrics。
+func targetPath(target Target) string {
+	if target.Path == "" {
+		return v1alpha1.DefaultMetricsPath
+	}
+	return target.Path
+}
+
+// Sample 是 SampleWithTarget 的便捷形式，端口与路径都用默认值。
+//
+// 保留它是为了让单测不必每次都构造 Target；生产路径一律走 SampleWithTarget，
+// 因为端口必须按 CR 传进来。
+func (a *Analyzer1) Sample(ctx context.Context, pods []*corev1.Pod, rules []v1alpha1.MetricRule) Sample {
+	return a.SampleWithTarget(ctx, pods, Target{}, rules)
 }
 
 // Judge 实现 Analyzer。
@@ -298,7 +319,7 @@ func (a *Analyzer1) Judge(sample Sample, rules []v1alpha1.MetricRule) Verdict {
 //
 // 任何一个 Pod 失败就返回错误：不能只拿剩下的副本算，少采一个副本会让分位数
 // 系统性偏乐观（详细设计 5.3）。
-func (a *Analyzer1) scrapeAll(ctx context.Context, pods []*corev1.Pod) (map[string]*podSample, error) {
+func (a *Analyzer1) scrapeAll(ctx context.Context, pods []*corev1.Pod, target Target) (map[string]*podSample, error) {
 	type result struct {
 		key    string
 		sample *podSample
@@ -308,7 +329,7 @@ func (a *Analyzer1) scrapeAll(ctx context.Context, pods []*corev1.Pod) (map[stri
 	results := make(chan result, len(pods))
 	for _, pod := range pods {
 		go func(pod *corev1.Pod) {
-			sample, err := a.scrapePod(ctx, pod)
+			sample, err := a.scrapePod(ctx, pod, target)
 			results <- result{key: podKey(pod), sample: sample, err: err}
 		}(pod)
 	}
@@ -335,7 +356,7 @@ func (a *Analyzer1) scrapeAll(ctx context.Context, pods []*corev1.Pod) (map[stri
 //
 // HTTP 与文本解析都在 protocol.Fetch 里，这里只管「这个 Pod 的地址怎么拼」。
 // 采样语义（少一个副本整个点作废、丢第一个点）留在本包，不下沉到协议层。
-func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample, error) {
+func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod, target Target) (*podSample, error) {
 	ip := strings.TrimSpace(pod.Status.PodIP)
 	if ip == "" {
 		return nil, fmt.Errorf("pod %s 没有 PodIP", pod.Name)
@@ -345,7 +366,7 @@ func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample,
 	if timeout <= 0 {
 		timeout = defaultMetricsTimeout
 	}
-	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(int(a.metricsPort()))) + "/metrics"
+	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(int(metricsPort(target)))) + targetPath(target)
 
 	scraped, err := protocol.Fetch(ctx, a.client(), url, timeout)
 	if err != nil {

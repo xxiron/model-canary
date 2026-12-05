@@ -57,7 +57,7 @@ type discardAnalyzer struct{}
 
 var _ analyze.Analyzer = discardAnalyzer{}
 
-func (discardAnalyzer) Sample(_ context.Context, _ []*corev1.Pod, _ []v1alpha1.MetricRule) analyze.Sample {
+func (discardAnalyzer) SampleWithTarget(_ context.Context, _ []*corev1.Pod, _ analyze.Target, _ []v1alpha1.MetricRule) analyze.Sample {
 	return analyze.Sample{Collected: false}
 }
 

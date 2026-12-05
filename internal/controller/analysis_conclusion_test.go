@@ -137,7 +137,7 @@ type countingAnalyzer struct {
 	calls int
 }
 
-func (c *countingAnalyzer) Sample(_ context.Context, _ []*corev1.Pod, _ []v1alpha1.MetricRule) analyze.Sample {
+func (c *countingAnalyzer) SampleWithTarget(_ context.Context, _ []*corev1.Pod, _ analyze.Target, _ []v1alpha1.MetricRule) analyze.Sample {
 	c.calls++
 	return analyze.Sample{Collected: false}
 }

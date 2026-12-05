@@ -508,7 +508,7 @@ func TestConcurrentSampleIsRaceFree(t *testing.T) {
 	// 断言在锁外做 —— 锁内调 t.Fatalf 之外的东西容易把「读基线」写成死锁。
 	scraped := make(map[string]*podSample, len(pods))
 	for _, p := range pods {
-		s, err := a.scrapePod(context.Background(), p)
+		s, err := a.scrapePod(context.Background(), p, Target{})
 		if err != nil {
 			t.Fatalf("抓 %s 的 /metrics: %v", p.Name, err)
 		}
@@ -565,18 +565,18 @@ func keysOf(prev map[string]*podSample) []string {
 	return out
 }
 
-// TestMetricsUsesServicePort：拉 /metrics 的端口必须是 CR 的 spec.servicePort。
-// Reconciler 在调用 Sample 前把 spec.servicePort 写进 Analyzer1.MetricsPort；
-// 旧实现写死 8000，servicePort=8080 这种合法配置永远采不到数据（CR 第 2 轮 #9）。
-func TestMetricsUsesServicePort(t *testing.T) {
+// TestMetricsUsesTargetFromCaller：拉 /metrics 的端口与路径必须由调用方按 CR 传入。
+// 旧实现写死 8000，servicePort=8080 这种合法配置永远采不到数据（CR 第 2 轮 #9）；
+// 中间一版把端口存在 Analyzer1 的实例字段上，并发调用会跨 CR 串值。
+func TestMetricsUsesTargetFromCaller(t *testing.T) {
 	fm := newFakeMetrics()
 	fm.set("10.0.0.1", gaugeExposition(waitingGauge, 3))
 	a := newTestAnalyzer(fm, time.Unix(1000, 0))
-	a.MetricsPort = 8080
 
-	sample := a.Sample(
+	sample := a.SampleWithTarget(
 		context.Background(),
 		[]*corev1.Pod{testPod("p0", "10.0.0.1")},
+		Target{Port: 8080, Path: "/custom-metrics"},
 		[]v1alpha1.MetricRule{{Name: waitingGauge, Unit: "", Threshold: 10}},
 	)
 	if !sample.Collected {
@@ -584,9 +584,41 @@ func TestMetricsUsesServicePort(t *testing.T) {
 	}
 
 	urls := fm.calls()
-	const want = "http://10.0.0.1:8080/metrics"
+	const want = "http://10.0.0.1:8080/custom-metrics"
 	if len(urls) != 1 || urls[0] != want {
-		t.Fatalf("MetricsPort=8080 时必须拉 %s（不能写死 8000），得到 %v", want, urls)
+		t.Fatalf("必须按调用方给的端口与路径拉 %s，得到 %v", want, urls)
+	}
+}
+
+// 两个 CR 并发采样时各自的端点不能串：端口与路径都在调用参数里。
+func TestConcurrentSamplesUseOwnTarget(t *testing.T) {
+	fm := newFakeMetrics()
+	fm.set("10.0.0.1", gaugeExposition(waitingGauge, 3))
+	fm.set("10.0.0.2", gaugeExposition(waitingGauge, 5))
+	a := newTestAnalyzer(fm, time.Unix(1000, 0))
+
+	rules := []v1alpha1.MetricRule{{Name: waitingGauge, Unit: "", Threshold: 10}}
+	var wg sync.WaitGroup
+	for _, c := range []struct {
+		ip   string
+		port int32
+	}{{"10.0.0.1", 8000}, {"10.0.0.2", 8081}} {
+		wg.Add(1)
+		go func(ip string, port int32) {
+			defer wg.Done()
+			_ = a.SampleWithTarget(context.Background(),
+				[]*corev1.Pod{testPod("p-"+ip, ip)}, Target{Port: port}, rules)
+		}(c.ip, c.port)
+	}
+	wg.Wait()
+
+	for _, u := range fm.calls() {
+		if strings.Contains(u, "10.0.0.1") && !strings.Contains(u, ":8000") {
+			t.Fatalf("10.0.0.1 打到了错误端口: %s", u)
+		}
+		if strings.Contains(u, "10.0.0.2") && !strings.Contains(u, ":8081") {
+			t.Fatalf("10.0.0.2 打到了错误端口: %s", u)
+		}
 	}
 }
 

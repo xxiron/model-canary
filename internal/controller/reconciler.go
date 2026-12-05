@@ -342,17 +342,15 @@ func transitionMessage(prev, next modelrolloutv1alpha1.Phase, reason string) str
 	return msg
 }
 
-// injectAnalyzerPort 把 CR 的 spec.servicePort 注入单例 Analyzer1。
+// analyzeTarget 按 CR 算出本次采样的指标端点。
 //
-// 为什么用「每次调用前设置」而不是给 Sample 加参数：Sample 的签名受 analyze.Analyzer
-// 接口约束，而那个接口是给 envtest 换 stub 用的，加参数会波及所有实现。
-//
-// 前提是 MaxConcurrentReconciles 保持 1（详细设计 7 的单 worker 要求）。
-// 一旦调大，MetricsPort 会跨 CR 串值，必须改成通过 Pod 注解或接口参数传递。
-func (r *Reconciler) injectAnalyzerPort(cr *modelrolloutv1alpha1.ModelRollout) {
-	if a, ok := r.Analyzer.(*analyze.Analyzer1); ok {
-		a.MetricsPort = cr.Spec.ServicePort
-	}
+// 端点按 CR 传进 SampleWithTarget，**不**存在 Analyzer1 的实例字段上：
+// Analyzer1 是跨 CR 共用的单例，把端口存进去意味着并发调用会串值
+// （A 的 servicePort 打到 B 的 Pod 上）。原来的 injectAnalyzerPort 就是这么干的，
+// 当时靠 MaxConcurrentReconciles=1 侥幸没炸。
+func analyzeTarget(cr *modelrolloutv1alpha1.ModelRollout) analyze.Target {
+	port, path := cr.Spec.Analysis.MetricsTarget(cr.Spec.ServicePort)
+	return analyze.Target{Port: port, Path: path}
 }
 
 // SetupWithManager 注册 controller、watch 和 predicate。

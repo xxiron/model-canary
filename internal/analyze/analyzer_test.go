@@ -37,6 +37,7 @@ import (
 
 	"github.com/xxiron/model-rollout/api/v1alpha1"
 	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/internal/protocol"
 )
 
 const (
@@ -523,7 +524,7 @@ func TestConcurrentSampleIsRaceFree(t *testing.T) {
 		t.Fatalf("并发采样后基线里有 %d 个条目，应为 %d（每个 Pod 恰好一份）: %v",
 			got, len(pods), keysOf(baseline))
 	}
-	base := histogramBase(ttftMetric)
+	base := protocol.HistogramBase(ttftMetric)
 	for _, p := range pods {
 		key := podKey(p)
 		entry, ok := baseline[key]

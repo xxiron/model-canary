@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package analyze
+package protocol
 
 // 本文件是 /metrics 文本的最小解析器和 histogram 分位计算，对应详细设计 5.3。
 //
@@ -30,30 +30,76 @@ package analyze
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // maxScrapeBytes 是一次 /metrics 响应体的上限，防止异常响应把控制器内存吃满。
 const maxScrapeBytes = 4 << 20
 
-// scrape 是一次 /metrics 抓取解析后的结果。
+// ErrCounterReset：累计值回退，说明进程重启过，这个点没有有效差值。
+var ErrCounterReset = errors.New("histogram 累计值回退")
+
+// ErrBucketSetChanged：桶上界集合变了，两次采样没法逐桶做差。
+var ErrBucketSetChanged = errors.New("histogram bucket 上界集合变化")
+
+// Scrape 是一次 /metrics 抓取解析后的结果。
 // histogram 的键是去掉 _bucket 后缀的指标名，值是 le 上界（秒）到累计计数的映射。
-type scrape struct {
-	histograms map[string]map[float64]float64
-	counts     map[string]float64
-	gauges     map[string]float64
+type Scrape struct {
+	Histograms map[string]map[float64]float64
+	// Counts 是指标名到 _count 累计值的映射，在缺 +Inf 桶时当总数用。
+	Counts map[string]float64
+	// Gauges 是指标名到 gauge 值的映射。
+	Gauges map[string]float64
 }
 
-func newScrape() *scrape {
-	return &scrape{
-		histograms: map[string]map[float64]float64{},
-		counts:     map[string]float64{},
-		gauges:     map[string]float64{},
+// Fetch 抓一次 /metrics 并解析。
+//
+// 只做「取回来 + 解析」，不在这一层判「这个点算不算数」：少了副本该不该整点作废
+// 是采样语义（详细设计 5.3），归 analyze 管。协议层一旦开始判定，
+// 换一个指标后端就得改控制流。
+func Fetch(
+	ctx context.Context,
+	c *http.Client,
+	url string,
+	timeout time.Duration,
+) (*Scrape, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("拉取 %s: %w", url, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s 返回 %s", url, resp.Status)
+	}
+	scraped, err := ParseScrape(io.LimitReader(resp.Body, maxScrapeBytes))
+	if err != nil {
+		return nil, fmt.Errorf("%s 解析失败: %w", url, err)
+	}
+	return scraped, nil
+}
+
+func newScrape() *Scrape {
+	return &Scrape{
+		Histograms: map[string]map[float64]float64{},
+		Counts:     map[string]float64{},
+		Gauges:     map[string]float64{},
 	}
 }
 
@@ -62,7 +108,7 @@ func newScrape() *scrape {
 // 同一个指标名有多组标签时按值相加：vLLM 的 model_name 一类标签不改变分布语义，
 // 分位数要在把标签维度合并后的分布上算。空行、注释行（# 开头）和行尾的
 // exemplar/时间戳都会被忽略。
-func parseScrape(r io.Reader) (*scrape, error) {
+func ParseScrape(r io.Reader) (*Scrape, error) {
 	out := newScrape()
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxScrapeBytes)
@@ -77,12 +123,12 @@ func parseScrape(r io.Reader) (*scrape, error) {
 		if err != nil {
 			return nil, fmt.Errorf("解析 %q: %w", line, err)
 		}
-		out.gauges[name] += value
+		out.Gauges[name] += value
 
 		le, hasLE := labels["le"]
 		if !hasLE || !strings.HasSuffix(name, "_bucket") {
 			if before, ok := strings.CutSuffix(name, "_count"); ok {
-				out.counts[before] += value
+				out.Counts[before] += value
 			}
 			continue
 		}
@@ -92,10 +138,10 @@ func parseScrape(r io.Reader) (*scrape, error) {
 			return nil, fmt.Errorf("解析 %q: le=%q 不是合法的上界", line, le)
 		}
 		base := strings.TrimSuffix(name, "_bucket")
-		if out.histograms[base] == nil {
-			out.histograms[base] = map[float64]float64{}
+		if out.Histograms[base] == nil {
+			out.Histograms[base] = map[float64]float64{}
 		}
-		out.histograms[base][bound] += value
+		out.Histograms[base][bound] += value
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
@@ -230,25 +276,25 @@ func isMetricNameChar(c byte, first bool) bool {
 
 // histogramBase 把规则里的指标名规整成 histogram 的族名。
 // 规则通常写 vllm:time_to_first_token_seconds，也容忍已经带 _bucket 的写法。
-func histogramBase(name string) string {
+func HistogramBase(name string) string {
 	return strings.TrimSuffix(name, "_bucket")
 }
 
 // diffHistogram 对同一个 Pod 的两次累计 bucket 计数做差。
 // 返回的仍是累计值：在某上界上的差 = 该区间内不超过这个上界的观测数。
-func diffHistogram(prev, cur map[float64]float64) (map[float64]float64, error) {
+func DiffHistogram(prev, cur map[float64]float64) (map[float64]float64, error) {
 	if len(prev) != len(cur) {
-		return nil, errBucketSetChanged
+		return nil, ErrBucketSetChanged
 	}
 	diff := make(map[float64]float64, len(cur))
 	for bound, curCum := range cur {
 		prevCum, ok := prev[bound]
 		if !ok {
-			return nil, errBucketSetChanged
+			return nil, ErrBucketSetChanged
 		}
 		d := curCum - prevCum
 		if d < -1e-9 {
-			return nil, errCounterReset
+			return nil, ErrCounterReset
 		}
 		if d < 0 {
 			d = 0
@@ -258,9 +304,9 @@ func diffHistogram(prev, cur map[float64]float64) (map[float64]float64, error) {
 	return diff, nil
 }
 
-// mergedHistogram 是各 Pod 差分后按 le 相加得到的合并分布。
+// Merged 是各 Pod 差分后按 le 相加得到的合并分布。
 // bounds 升序，若存在 +Inf 桶则排在最后；cum 与 bounds 一一对应。
-type mergedHistogram struct {
+type Merged struct {
 	bounds []float64
 	cum    []float64
 	total  float64
@@ -270,7 +316,7 @@ type mergedHistogram struct {
 //
 // 各 Pod 的桶边界可能不完全一致（换版本时），这里取并集：某个 Pod 没有这个上界时，
 // 用它能提供的不超过该上界的最接近桶的累计值，等价于把该 Pod 的分布嵌进更细的边界。
-func mergeHistogram(diffs []map[float64]float64, totals []float64) *mergedHistogram {
+func MergeHistogram(diffs []map[float64]float64, totals []float64) *Merged {
 	seen := make(map[float64]struct{}, 16)
 	for _, diff := range diffs {
 		for bound := range diff {
@@ -283,7 +329,7 @@ func mergeHistogram(diffs []map[float64]float64, totals []float64) *mergedHistog
 	}
 	slices.Sort(bounds)
 
-	merged := &mergedHistogram{bounds: bounds, cum: make([]float64, len(bounds))}
+	merged := &Merged{bounds: bounds, cum: make([]float64, len(bounds))}
 	for i, bound := range bounds {
 		var sum float64
 		for _, diff := range diffs {
@@ -327,7 +373,7 @@ func cumulativeAt(cum map[float64]float64, bound float64) float64 {
 // 桶边界只有上界，Prometheus 的约定是第一个桶的下界按 0 处理；名次落在第 i 个桶内时
 // 在「前一个桶的上界」和「本桶上界」之间线性插值。名次落在 +Inf 桶时无法插值，
 // 退到最大的有限上界（详细设计 5.3 提到的「取最接近的上界桶」）。
-func (m *mergedHistogram) quantile(percent float64) (float64, bool) {
+func (m *Merged) Quantile(percent float64) (float64, bool) {
 	if m.total <= 0 {
 		return 0, false
 	}

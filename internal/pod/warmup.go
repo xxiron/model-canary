@@ -19,7 +19,6 @@ package pod
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -31,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-rollout/internal/protocol"
 )
 
 // defaultWarmupModel 是请求体的 model 兜底值。正式路径应由调用方用
@@ -120,7 +120,7 @@ func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, 
 // 直连 PodIP 不走 Service：预热时 Service 可能还没指向这个 release。
 // 判据只看 HTTP 2xx：预热等的是推理真的返回，不是 TCP 能连上（5.2）。
 func (m *Manager) sendWarmup(ctx context.Context, p *corev1.Pod, port int32, prompt string, timeout time.Duration) bool {
-	body, err := json.Marshal(m.warmupBody(prompt))
+	body, err := m.warmupBody(prompt)
 	if err != nil {
 		return false
 	}
@@ -145,20 +145,17 @@ func (m *Manager) sendWarmup(ctx context.Context, p *corev1.Pod, port int32, pro
 	return resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
 }
 
-// warmupBody 按 OpenAI 兼容协议构造请求体（详细设计 5.2 的请求格式）。
-func (m *Manager) warmupBody(prompt string) map[string]any {
-	body := map[string]any{
-		"model":       m.warmupModel(),
-		"max_tokens":  1,
-		"temperature": 0,
-		"stream":      false,
-	}
-	if m.warmupPath() == v1alpha1.ReadinessPathCompletions {
-		body["prompt"] = prompt
-		return body
-	}
-	body["messages"] = []map[string]string{{"role": "user", "content": prompt}}
-	return body
+// warmupBody 按 OpenAI 兼容协议构造请求体，实现见 protocol.BuildBody。
+//
+// 之前这里用 map[string]any 自己拼，探测那边用结构体拼，两处口径要靠人盯着一致
+// （max_tokens、temperature、chat/completions 两条路径的字段名）。现在只有一份。
+func (m *Manager) warmupBody(prompt string) ([]byte, error) {
+	return protocol.BuildBody(protocol.Request{
+		Path:      m.warmupPath(),
+		Model:     m.warmupModel(),
+		Prompt:    prompt,
+		MaxTokens: 1,
+	})
 }
 
 // warmupPath 取预热路径，空时用 2.2 的 readinessPath 默认值。

@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"net"
@@ -34,6 +33,7 @@ import (
 
 	"github.com/xxiron/model-rollout/api/v1alpha1"
 	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-rollout/internal/protocol"
 )
 
 // defaultMetricsTimeout 是单次拉 /metrics 的默认超时。
@@ -52,10 +52,6 @@ var (
 	errNoMetric = errors.New("指标不存在")
 	// errNoBaseline：没有上一轮快照，没法定差分。
 	errNoBaseline = errors.New("指标没有上一轮快照")
-	// errCounterReset：累计值回退，说明进程重启过，这个点没有有效差值。
-	errCounterReset = errors.New("histogram 累计值回退")
-	// errBucketSetChanged：桶上界集合变了，两次采样没法逐桶做差。
-	errBucketSetChanged = errors.New("histogram bucket 上界集合变化")
 	// errNoObservations：采样区间内一个观测都没有，分位数无定义。
 	errNoObservations = errors.New("采样区间内没有观测")
 )
@@ -336,6 +332,9 @@ func (a *Analyzer1) scrapeAll(ctx context.Context, pods []*corev1.Pod) (map[stri
 }
 
 // scrapePod 拉一个 Pod 的 /metrics 并解析。
+//
+// HTTP 与文本解析都在 protocol.Fetch 里，这里只管「这个 Pod 的地址怎么拼」。
+// 采样语义（少一个副本整个点作废、丢第一个点）留在本包，不下沉到协议层。
 func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample, error) {
 	ip := strings.TrimSpace(pod.Status.PodIP)
 	if ip == "" {
@@ -346,31 +345,16 @@ func (a *Analyzer1) scrapePod(ctx context.Context, pod *corev1.Pod) (*podSample,
 	if timeout <= 0 {
 		timeout = defaultMetricsTimeout
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(int(a.metricsPort()))) + "/metrics"
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := a.client().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("pod %s 拉取 %s: %w", pod.Name, url, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("pod %s 的 %s 返回 %s", pod.Name, url, resp.Status)
-	}
-	scraped, err := parseScrape(io.LimitReader(resp.Body, maxScrapeBytes))
+	scraped, err := protocol.Fetch(ctx, a.client(), url, timeout)
 	if err != nil {
-		return nil, fmt.Errorf("pod %s 的 /metrics 解析失败: %w", pod.Name, err)
+		return nil, fmt.Errorf("pod %s: %w", pod.Name, err)
 	}
 	return &podSample{
-		histograms: scraped.histograms,
-		counts:     scraped.counts,
-		gauges:     scraped.gauges,
+		histograms: scraped.Histograms,
+		counts:     scraped.Counts,
+		gauges:     scraped.Gauges,
 	}, nil
 }
 
@@ -409,7 +393,7 @@ func gaugeValue(rule v1alpha1.MetricRule, cur map[string]*podSample) (int64, err
 
 // histogramValue 先差分、再按 le 合并各 Pod、最后插值（详细设计 5.3）。
 func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur, prev map[string]*podSample) (int64, error) {
-	base := histogramBase(rule.Name)
+	base := protocol.HistogramBase(rule.Name)
 
 	var (
 		diffs  []map[float64]float64
@@ -429,14 +413,14 @@ func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur, prev map[strin
 			return 0, fmt.Errorf("%w: %s", errNoBaseline, base)
 		}
 
-		diff, err := diffHistogram(prevBuckets, curBuckets)
+		diff, err := protocol.DiffHistogram(prevBuckets, curBuckets)
 		if err != nil {
 			return 0, fmt.Errorf("%s: %w", base, err)
 		}
 
 		countDiff := sample.counts[base] - before.counts[base]
 		if countDiff < -1e-9 {
-			return 0, fmt.Errorf("%s: %w", base, errCounterReset)
+			return 0, fmt.Errorf("%s: %w", base, protocol.ErrCounterReset)
 		}
 		if countDiff < 0 {
 			countDiff = 0
@@ -449,8 +433,8 @@ func (a *Analyzer1) histogramValue(rule v1alpha1.MetricRule, cur, prev map[strin
 		return 0, fmt.Errorf("%w: %s", errNoMetric, base)
 	}
 
-	merged := mergeHistogram(diffs, totals)
-	seconds, ok := merged.quantile(float64(rule.QuantilePercent))
+	merged := protocol.MergeHistogram(diffs, totals)
+	seconds, ok := merged.Quantile(float64(rule.QuantilePercent))
 	if !ok {
 		return 0, fmt.Errorf("%w: %s", errNoObservations, base)
 	}
@@ -479,7 +463,7 @@ func baselinesReady(cur map[string]*podSample, rules []v1alpha1.MetricRule, prev
 		if rule.QuantilePercent == 0 {
 			continue
 		}
-		base := histogramBase(rule.Name)
+		base := protocol.HistogramBase(rule.Name)
 		for key, sample := range cur {
 			if sample.histograms[base] == nil {
 				continue
@@ -495,8 +479,8 @@ func baselinesReady(cur map[string]*podSample, rules []v1alpha1.MetricRule, prev
 
 // rebaseline 判断这个错误是不是应该把当前抓取直接当成新基线。
 func rebaseline(err error) bool {
-	return errors.Is(err, errCounterReset) ||
-		errors.Is(err, errBucketSetChanged) ||
+	return errors.Is(err, protocol.ErrCounterReset) ||
+		errors.Is(err, protocol.ErrBucketSetChanged) ||
 		errors.Is(err, errNoObservations)
 }
 

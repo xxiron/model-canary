@@ -239,7 +239,7 @@ func (p *Prober1) probePod(
 	// ---- 3. 取模型 id（按 Pod 缓存进 modelID） ----
 	base := probeBaseURL(pod, spec)
 	if st.ModelID == "" {
-		modelID, perr := p.fetchModelID(ctx, client, timeout, base)
+		modelID, perr := p.fetchModelID(ctx, client, timeout, base, spec)
 		if perr != nil {
 			// 取不到就本轮判未就绪（详细设计 5.2）。
 			return p.failed(key, &st, res, withPrefix(perr, "取模型 id："), containerReady, restarted)
@@ -255,7 +255,7 @@ func (p *Prober1) probePod(
 		return p.failed(key, &st, res, withPrefix(perr, "探测一："), containerReady, restarted)
 	}
 	if !responseHasToken(path, body) {
-		return p.failed(key, &st, res, &probeError{kind: probeErrResponse, msg: "探测一响应 200 但没有 token"}, containerReady, restarted)
+		return p.failed(key, &st, res, &probeError{Kind: probeErrResponse, Msg: "探测一响应 200 但没有 token"}, containerReady, restarted)
 	}
 
 	// ---- 5. 探测二：512 token 输入，max_tokens=1，判首 token 延迟 ----
@@ -264,14 +264,14 @@ func (p *Prober1) probePod(
 		return p.failed(key, &st, res, withPrefix(perr, "探测二："), containerReady, restarted)
 	}
 	if !responseHasToken(path, body) {
-		return p.failed(key, &st, res, &probeError{kind: probeErrResponse, msg: "探测二响应 200 但没有 token"}, containerReady, restarted)
+		return p.failed(key, &st, res, &probeError{Kind: probeErrResponse, Msg: "探测二响应 200 但没有 token"}, containerReady, restarted)
 	}
 	res.TTFTMilli = ttft
 	if threshold := ttftThreshold(spec); ttft >= threshold {
 		// TTFT 不达标只加失败计数，不进降级计数（详细设计 5.2）。
 		return p.failed(key, &st, res, &probeError{
-			kind: probeErrResponse,
-			msg:  fmt.Sprintf("TTFT %dms 不低于阈值 %dms", ttft, threshold),
+			Kind: probeErrResponse,
+			Msg:  fmt.Sprintf("TTFT %dms 不低于阈值 %dms", ttft, threshold),
 		}, containerReady, restarted)
 	}
 
@@ -291,7 +291,7 @@ func (p *Prober1) failed(
 	containerReady bool,
 	restarted bool,
 ) probeOutcome {
-	if f.kind == probeErrCanceled {
+	if f.Kind == probeErrCanceled {
 		// 父上下文取消不是 Pod 的错，不动任何计数（详细设计 5.2 只数探测本身的失败）。
 		res.Ready = false
 		res.Reason = "探测被取消：" + f.Error()
@@ -299,7 +299,7 @@ func (p *Prober1) failed(
 	}
 
 	st.ProbeFailStreak++
-	if f.kind == probeErrTransport {
+	if f.Kind == probeErrTransport {
 		st.ProbeDegradeStreak++
 	}
 	if st.Degraded {

@@ -22,8 +22,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -356,6 +358,30 @@ func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alp
 		return deny(name, "spec.deployDeadlineSeconds=%d 小于 spec.loadTimeoutSeconds+%d=%d。首次部署的时限必须盖住一次完整的加载超时再加 %d 秒余量，否则权重还没加载到上限就被判超时；请把 spec.deployDeadlineSeconds 改成 >= %d。",
 			spec.DeployDeadlineSeconds, modelrolloutv1alpha1.DeployDeadlineOverheadSeconds, need,
 			modelrolloutv1alpha1.DeployDeadlineOverheadSeconds, need)
+	}
+
+	// 节点 K1：runtime.protocol 只能是本期支持的协议。
+	// CRD 的 enum 已经挡了一道，这里再挡一次是因为 ENABLE_WEBHOOKS=false 时
+	// schema 仍然生效、而 webhook 关掉后 controller 会直接拿到非法值。
+	if p := spec.Runtime.Protocol; p != "" && p != modelrolloutv1alpha1.ProtocolOpenAI {
+		return deny(name, "spec.runtime.protocol=%q 不是本期支持的协议，只接受 %q（OpenAI 兼容）。兼容性按接口行为判断，不按引擎名判断：vLLM、SGLang、TGI 只要符合该协议就用同一个值；请改成 %q 或删掉这个字段。",
+			p, modelrolloutv1alpha1.ProtocolOpenAI, modelrolloutv1alpha1.ProtocolOpenAI)
+	}
+
+	// 节点 K2：runtime.authSecretRef 必须是合法的 Secret 名。
+	//
+	// 「同 namespace」是结构性保证：控制器只在本 CR 的 namespace 里查这个 Secret，
+	// 根本不会跨 namespace 解析，所以这里只需要校验名字格式。
+	if ref := spec.Runtime.AuthSecretRef; ref != "" {
+		if errs := validation.IsDNS1123Subdomain(ref); len(errs) > 0 {
+			return deny(name, "spec.runtime.authSecretRef=%q 不是合法的 Secret 名（%s）。它会被当作本 namespace 下的 Secret 名直接查表；请填 Secret 的 metadata.name。",
+				ref, strings.Join(errs, "；"))
+		}
+	}
+
+	// 节点 K3：analysis.endpoint 的写法。
+	if err := modelrolloutv1alpha1.ValidateMetricsEndpoint(spec.Analysis.Endpoint); err != nil {
+		return deny(name, "%v。允许三种写法：/自定义路径、端口号、端口号/路径；留空表示用 servicePort 加 /metrics。", err)
 	}
 
 	return nil

@@ -152,6 +152,21 @@ type ModelRolloutSpec struct {
 	// +optional
 	ReadinessTTFTMillis int32 `json:"readinessTTFTMillis,omitempty"`
 
+	// PerformanceProbeEnabled 控制探测二要不要做首 token 延迟验收。
+	//
+	// 用指针三态：nil 表示「没写」，按 true 处理，保持既有行为——TTFT 门栏一直是
+	// 默认生效的，悄悄改成默认关闭会静默削弱现网的就绪判据。
+	// 显式 false 才降级为「请求能返回 token 就算就绪」，此时 TTFT 与 TPS 都不参与判定。
+	//
+	// 字段与 readinessPath / readinessTTFTMillis 平级而不是收进 readiness 子对象：
+	// 同一个概念不能两种写法，既有两个 readiness* 字段已经在顶层了。
+	// +optional
+	PerformanceProbeEnabled *bool `json:"performanceProbeEnabled,omitempty"`
+
+	// Runtime 是推理服务的协议层配置。
+	// +optional
+	Runtime RuntimeSpec `json:"runtime,omitzero"`
+
 	// TrafficShiftDelaySeconds 是切流后等传播的时间。
 	// +kubebuilder:default=10
 	// +kubebuilder:validation:Minimum=0
@@ -191,6 +206,23 @@ type ModelRolloutSpec struct {
 
 // AnalysisSpec 是观察期分析配置。
 type AnalysisSpec struct {
+	// Enabled 控制整个业务指标分析阶段。
+	//
+	// 指针三态：nil 表示没写，按 true 处理（保持既有行为）；显式 false 时跳过指标判定，
+	// Analysis 阶段只等 duration 到期就通过，且不再要求服务暴露 /metrics。
+	// 与「metrics 置空」的区别：置空仍然会去抓 /metrics（只是没有判据），
+	// enabled=false 是连抓都不抓。
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Endpoint 是可选的独立指标端点，用来覆盖「servicePort + /metrics」的默认拼法。
+	//
+	// 允许三种写法："/自定义路径"、"端口"、"端口/路径"。留空即默认。
+	// 一些服务把 /metrics 开在管理端口（比如 8081）而不是推理端口上，没有这个字段
+	// 就只能改 servicePort，而那会连带改 Service 和探测目标。
+	// +optional
+	Endpoint string `json:"endpoint,omitempty"`
+
 	// Duration 是观察期长度，秒，下限 90（详细设计 8.3）。
 	// +kubebuilder:default=300
 	// +kubebuilder:validation:Minimum=90

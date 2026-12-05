@@ -66,6 +66,23 @@ spec:
                     format: int32
                     minimum: 90
                     type: integer
+                  enabled:
+                    description: |-
+                      Enabled 控制整个业务指标分析阶段。
+
+                      指针三态：nil 表示没写，按 true 处理（保持既有行为）；显式 false 时跳过指标判定，
+                      Analysis 阶段只等 duration 到期就通过，且不再要求服务暴露 /metrics。
+                      与「metrics 置空」的区别：置空仍然会去抓 /metrics（只是没有判据），
+                      enabled=false 是连抓都不抓。
+                    type: boolean
+                  endpoint:
+                    description: |-
+                      Endpoint 是可选的独立指标端点，用来覆盖「servicePort + /metrics」的默认拼法。
+
+                      允许三种写法："/自定义路径"、"端口"、"端口/路径"。留空即默认。
+                      一些服务把 /metrics 开在管理端口（比如 8081）而不是推理端口上，没有这个字段
+                      就只能改 servicePort，而那会连带改 Service 和探测目标。
+                    type: string
                   failureThreshold:
                     default: 3
                     description: FailureThreshold 是连续几个点不达标就回滚。
@@ -191,6 +208,17 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              performanceProbeEnabled:
+                description: |-
+                  PerformanceProbeEnabled 控制探测二要不要做首 token 延迟验收。
+
+                  用指针三态：nil 表示「没写」，按 true 处理，保持既有行为——TTFT 门栏一直是
+                  默认生效的，悄悄改成默认关闭会静默削弱现网的就绪判据。
+                  显式 false 才降级为「请求能返回 token 就算就绪」，此时 TTFT 与 TPS 都不参与判定。
+
+                  字段与 readinessPath / readinessTTFTMillis 平级而不是收进 readiness 子对象：
+                  同一个概念不能两种写法，既有两个 readiness* 字段已经在顶层了。
+                type: boolean
               probeInitialDelaySeconds:
                 default: 30
                 description: |-
@@ -244,6 +272,34 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              runtime:
+                description: Runtime 是推理服务的协议层配置。
+                properties:
+                  authSecretRef:
+                    description: |-
+                      AuthSecretRef 是同一 namespace 下承载 Bearer token 的 Secret 名。
+
+                      Secret 的 key 取 token，内容原样作为 Authorization 头的 Bearer 值。
+                      status 只记引用与内容哈希，不记明文（详细设计 4.2）。
+                    type: string
+                  model:
+                    description: |-
+                      Model 是请求体的 model 字段。
+
+                      留空时由控制器从 GET /v1/models 发现；服务返回多于一个模型 id 时**报错**，
+                      要求显式指定——多模型时取第一个等于随机挑一个，请求会静默打到错的模型上。
+                    type: string
+                  protocol:
+                    default: openai
+                    description: |-
+                      Protocol 是服务协议，本期只支持 openai（OpenAI 兼容）。
+
+                      保留这个字段但不让它产生行为分支：代码里只有 protocol.For 一处按它取实现。
+                      不写时按 openai 处理。
+                    enum:
+                    - openai
+                    type: string
+                type: object
               servicePort:
                 default: 8000
                 description: ServicePort 是 Service 的端口，必填声明在 template 的容器端口里（详细设计

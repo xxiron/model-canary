@@ -968,6 +968,88 @@ func TestValidateCreate(t *testing.T) {
 			want:    []string{"spec.warmupPrompts"},
 			wantNot: []string{"spec.readinessPath"},
 		},
+
+		// ---- 节点 K1：runtime.protocol 只能是 openai ----
+		{
+			name: "runtime.protocol 留空时放行（按 openai 处理）",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Runtime.Protocol = "" },
+		},
+		{
+			name: "runtime.protocol 为 openai 时放行",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Runtime.Protocol = modelrolloutv1alpha1.ProtocolOpenAI
+			},
+		},
+		{
+			name: "runtime.protocol 写成引擎名时拒绝",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Runtime.Protocol = "vllm" },
+			want: []string{"spec.runtime.protocol", "openai", "按接口行为"},
+		},
+
+		// ---- 节点 K2：runtime.authSecretRef 必须是合法 Secret 名 ----
+		{
+			name: "authSecretRef 是合法名字时放行",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Runtime.AuthSecretRef = "qwen-token"
+			},
+		},
+		{
+			name: "authSecretRef 带斜杠时拒绝",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Runtime.AuthSecretRef = "other-ns/qwen-token"
+			},
+			want: []string{"spec.runtime.authSecretRef", "不是合法的 Secret 名"},
+		},
+		{
+			name: "authSecretRef 带大写字母时拒绝",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Runtime.AuthSecretRef = "QwenToken"
+			},
+			want: []string{"spec.runtime.authSecretRef"},
+		},
+
+		// ---- 节点 K3：analysis.endpoint 的三种合法写法 ----
+		{
+			name: "endpoint 留空时放行",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Endpoint = "" },
+		},
+		{
+			name: "endpoint 只写路径时放行",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Analysis.Endpoint = "/custom-metrics"
+			},
+		},
+		{
+			name: "endpoint 只写端口时放行",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Endpoint = "8081" },
+		},
+		{
+			name: "endpoint 写端口加路径时放行",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Analysis.Endpoint = "8081/metrics"
+			},
+		},
+		{
+			name: "endpoint 端口越界时拒绝",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Analysis.Endpoint = "70000"
+			},
+			want: []string{"analysis.endpoint", "65535"},
+		},
+		{
+			name: "endpoint 不以端口或斜杠开头时拒绝",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Analysis.Endpoint = "metrics"
+			},
+			want: []string{"analysis.endpoint"},
+		},
+		{
+			name: "endpoint 只有斜杠时拒绝",
+			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+				obj.Spec.Analysis.Endpoint = "/"
+			},
+			want: []string{"analysis.endpoint"},
+		},
 	}
 
 	for _, c := range cases {

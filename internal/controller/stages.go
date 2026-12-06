@@ -888,6 +888,8 @@ func (r *Reconciler) podsFor(cr *modelcanaryv1alpha1.ModelCanary) *pod.Manager {
 	pm.WarmupPath = cr.Spec.ReadinessPath
 	// 预热和探测共用同一套鉴权：服务开了 --api-key 时两边都得带 token。
 	pm.AuthSecretRef = cr.Spec.Runtime.AuthSecretRef
+	// 属主写进 ownerReference：删 CR 时 Pod 要被级联回收，不能留下占着显存的孤儿。
+	pm.Owner = cr
 	if pm.WarmupModel == "" {
 		pm.WarmupModel = probeModelID(cr)
 	}

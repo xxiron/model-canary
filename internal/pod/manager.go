@@ -95,6 +95,9 @@ type Manager struct {
 	AuthSecretRef string
 	// Tokens 解析 AuthSecretRef 指向的 Bearer token；nil 表示不做鉴权。
 	Tokens auth.TokenSource
+	// Owner 是这些 Pod 的属主（CR）。建 Pod 时写成 ownerReference，删 CR 才能级联回收。
+	// 为空时不写 owner（单测里不关心级联）。
+	Owner *v1alpha1.ModelCanary
 }
 
 // now 返回当前时刻，测试可以替换 Manager.Now。

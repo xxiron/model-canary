@@ -52,14 +52,43 @@ func (m *Manager) buildPod(crName string, rev v1alpha1.ModelRevision, template c
 	spec := template.Spec.DeepCopy()
 	applyNodePlacement(spec, node)
 
+	meta := metav1.ObjectMeta{
+		Name:        PodName(crName, slot.Release, slot.Index),
+		Namespace:   m.Namespace,
+		Labels:      labels,
+		Annotations: annotations,
+	}
+	// 属主是 CR：删 CR 时 Pod 必须被级联回收（详细设计 D58）。
+	//
+	// 之前漏了这条，删 CR 之后 Pod 一直跑着占显卡，只能人工 `kubectl delete pod`。
+	// 实跑里连续踩到两次（改名前删旧 CR、删鉴权用例 CR），才不会漏。
+	if ref := m.ownerReference(); ref != nil {
+		meta.OwnerReferences = []metav1.OwnerReference{*ref}
+	}
+
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        PodName(crName, slot.Release, slot.Index),
-			Namespace:   m.Namespace,
-			Labels:      labels,
-			Annotations: annotations,
-		},
-		Spec: *spec,
+		ObjectMeta: meta,
+		Spec:       *spec,
+	}
+}
+
+// ownerReference 按 Owner 拼出 controller 型 ownerReference。
+//
+// 手工拼而不是 controllerutil.SetControllerReference：后者要 Scheme 且会校验 GVK，
+// 而 Manager 只持有 client；traffic.Manager 对 Service 也是同样的手工拼法，保持一致。
+func (m *Manager) ownerReference() *metav1.OwnerReference {
+	if m.Owner == nil {
+		return nil
+	}
+	isController := true
+	blockDeletion := true
+	return &metav1.OwnerReference{
+		APIVersion:         v1alpha1.GroupVersion.String(),
+		Kind:               "ModelCanary",
+		Name:               m.Owner.Name,
+		UID:                m.Owner.UID,
+		Controller:         &isController,
+		BlockOwnerDeletion: &blockDeletion,
 	}
 }
 

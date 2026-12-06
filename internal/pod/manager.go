@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/auth"
 	"github.com/xxiron/model-canary/internal/capacity"
 )
 
@@ -89,6 +91,10 @@ type Manager struct {
 	// 不能取「容器第一个声明的端口」：Pod 里可能还有 metrics/管理端口的 sidecar，
 	// 那样预热会打到错误的端口上（CR 第 2 轮 #9）。
 	ServicePort int32
+	// AuthSecretRef 是 CR 的 spec.runtime.authSecretRef，空表示目标服务不校验鉴权。
+	AuthSecretRef string
+	// Tokens 解析 AuthSecretRef 指向的 Bearer token；nil 表示不做鉴权。
+	Tokens auth.TokenSource
 }
 
 // now 返回当前时刻，测试可以替换 Manager.Now。
@@ -453,6 +459,14 @@ func (m *Manager) Warm(ctx context.Context, pods []*corev1.Pod, prompts []string
 		return out, nil
 	}
 
+	// 鉴权 token 一轮取一次：同一批 Pod 属于同一个 CR，共用同一个 token。
+	// 取失败直接返回错误：预热带着空 token 去打只会全程 401，
+	// 最后表现成「预热失败」而不是「Secret 读不到」。
+	token, err := m.tokenFor(ctx, pods)
+	if err != nil {
+		return nil, err
+	}
+
 	results := make([]warmResult, len(pods))
 	sem := make(chan struct{}, v1alpha1.MaxProbeConcurrency)
 	var wg sync.WaitGroup
@@ -469,7 +483,7 @@ func (m *Manager) Warm(ctx context.Context, pods []*corev1.Pod, prompts []string
 				return
 			}
 			defer func() { <-sem }()
-			results[i] = m.warmPod(ctx, p, prompts, count, state)
+			results[i] = m.warmPod(ctx, p, prompts, count, state, token)
 		}(i, p)
 	}
 	wg.Wait()
@@ -481,6 +495,24 @@ func (m *Manager) Warm(ctx context.Context, pods []*corev1.Pod, prompts []string
 		out[r.key] = r.state
 	}
 	return out, nil
+}
+
+// tokenFor 取本轮预热要用的 Bearer token；没配鉴权时返回空串。
+func (m *Manager) tokenFor(ctx context.Context, pods []*corev1.Pod) (string, error) {
+	name := strings.TrimSpace(m.AuthSecretRef)
+	if name == "" || m.Tokens == nil {
+		return "", nil
+	}
+	namespace := m.Namespace
+	if namespace == "" {
+		for _, p := range pods {
+			if p != nil && p.Namespace != "" {
+				namespace = p.Namespace
+				break
+			}
+		}
+	}
+	return m.Tokens.Token(ctx, namespace, name)
 }
 
 // Placement 是 capacity.Placement 在本包的别名，避免调用方在两个包之间来回转换。

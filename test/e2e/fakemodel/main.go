@@ -88,12 +88,36 @@ func main() {
 	mux.HandleFunc("/admin/set", s.handleAdminSet)
 	mux.HandleFunc("/admin/state", s.handleAdminState)
 
+	// API_KEY 非空时按 OpenAI 的规矩校验 Authorization: Bearer <key>。
+	// 用来实跑「服务开了 --api-key，operator 能不能带着 Secret 里的 token 过鉴权」。
+	// /health 与 /admin/* 不校验：一个给探活，一个是调试口。
+	var handler http.Handler = mux
+	if apiKey := envString("API_KEY", ""); apiKey != "" {
+		handler = requireBearer(apiKey, mux)
+		log.Printf("已开启鉴权：/v1/* 需要 Authorization: Bearer <API_KEY>")
+	}
+
 	addr := fmt.Sprintf(":%d", port)
 	log.Printf("fakemodel 监听 %s，模型 id=%s，单次生成延迟=%s", addr, s.modelID, tokenDelay)
-	srv := &http.Server{Addr: addr, Handler: logRequests(mux), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: logRequests(handler), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("监听失败: %v", err)
 	}
+}
+
+// requireBearer 只对 /v1/* 校验 Bearer token。
+func requireBearer(key string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			if r.Header.Get("Authorization") != "Bearer "+key {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"message":"invalid api key","type":"invalid_request_error"}}`))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // server 是全部可变状态。探测是并发的（MaxProbeConcurrency=4），所以要加锁。

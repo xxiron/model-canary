@@ -27,6 +27,8 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/xxiron/model-canary/api/v1alpha1"
 	"github.com/xxiron/model-canary/internal/protocol"
 )
@@ -78,12 +80,13 @@ func (p *Prober1) fetchModelID(
 	timeout time.Duration,
 	base string,
 	spec v1alpha1.ModelCanarySpec,
+	token string,
 ) (string, *probeError) {
 	if model := strings.TrimSpace(spec.Runtime.Model); model != "" {
 		return model, nil
 	}
 
-	ids, perr := protocol.ModelIDs(ctx, client, base, timeout, authTokenOf(spec))
+	ids, perr := protocol.ModelIDs(ctx, client, base, timeout, token)
 	if perr != nil {
 		return "", perr
 	}
@@ -97,13 +100,29 @@ func (p *Prober1) fetchModelID(
 	return ids[0], nil
 }
 
-// authTokenOf 取本次探测要带的凭据。
+// tokenFor 按 spec.runtime.authSecretRef 取本轮要用的 Bearer token。
 //
-// 现在还没有 spec 字段承载它（P3 的 runtime.authSecretRef），先返回空串：
-// 探测目标在集群内、默认不校验鉴权。留这个函数是为了让接入点唯一，
-// 加字段时只改这一处，不用翻遍探测路径。
-func authTokenOf(_ v1alpha1.ModelCanarySpec) string {
-	return ""
+// 没配 authSecretRef、或没注入 TokenSource 时返回空串（表示目标不校验鉴权）。
+// 取失败原样返回错误，让调用方走 reconcile 的错误路径：把它算成某个 Pod 的探测失败，
+// 会在 Secret 配错时把所有 Pod 判未就绪并触发一轮重建，那是更糟的后果。
+func (p *Prober1) tokenFor(
+	ctx context.Context,
+	pods []*corev1.Pod,
+	spec v1alpha1.ModelCanarySpec,
+) (string, error) {
+	name := strings.TrimSpace(spec.Runtime.AuthSecretRef)
+	if name == "" || p.Tokens == nil {
+		return "", nil
+	}
+	// 同一次 ProbeAll 里所有 Pod 属于同一个 CR，namespace 取第一个非空即可。
+	namespace := ""
+	for _, pod := range pods {
+		if pod != nil && pod.Namespace != "" {
+			namespace = pod.Namespace
+			break
+		}
+	}
+	return p.Tokens.Token(ctx, namespace, name)
 }
 
 // postProbe 发一次推理探测，返回响应体和首 token 延迟（毫秒）。
@@ -118,13 +137,14 @@ func (p *Prober1) postProbe(
 	spec v1alpha1.ModelCanarySpec,
 	modelID string,
 	text string,
+	token string,
 ) ([]byte, int64, *probeError) {
 	body, ttft, perr := protocol.Completion(ctx, client, base, protocol.Request{
 		Path:      readinessPath(spec),
 		Model:     modelID,
 		Prompt:    text,
 		MaxTokens: 1,
-		AuthToken: authTokenOf(spec),
+		AuthToken: token,
 	}, timeout, p.now)
 	if perr != nil {
 		return nil, 0, perr

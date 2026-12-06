@@ -51,7 +51,7 @@ type warmResult struct {
 //   - sent 记「已发出的条数」，失败也算发出，否则失败位置会一直重复发同一批；
 //   - failStreak 是连续失败数，中间成功一条就清零；
 //   - 到 3 条连续失败已经判这个位置失败，不再发请求，等 Reconciler 处置。
-func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, count int32, state map[string]v1alpha1.WarmupState) warmResult {
+func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, count int32, state map[string]v1alpha1.WarmupState, token string) warmResult {
 	slot, ok := SlotOf(p)
 	if !ok {
 		return warmResult{}
@@ -98,7 +98,7 @@ func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, 
 		wg.Add(1)
 		go func(i int32, prompt string) {
 			defer wg.Done()
-			outcomes[i] = m.sendWarmup(ctx, p, port, prompt, timeout)
+			outcomes[i] = m.sendWarmup(ctx, p, port, prompt, timeout, token)
 		}(i, prompt)
 	}
 	wg.Wait()
@@ -119,7 +119,7 @@ func (m *Manager) warmPod(ctx context.Context, p *corev1.Pod, prompts []string, 
 //
 // 直连 PodIP 不走 Service：预热时 Service 可能还没指向这个 release。
 // 判据只看 HTTP 2xx：预热等的是推理真的返回，不是 TCP 能连上（5.2）。
-func (m *Manager) sendWarmup(ctx context.Context, p *corev1.Pod, port int32, prompt string, timeout time.Duration) bool {
+func (m *Manager) sendWarmup(ctx context.Context, p *corev1.Pod, port int32, prompt string, timeout time.Duration, token string) bool {
 	body, err := m.warmupBody(prompt)
 	if err != nil {
 		return false
@@ -134,6 +134,8 @@ func (m *Manager) sendWarmup(ctx context.Context, p *corev1.Pod, port int32, pro
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// 预热和探测共用同一套鉴权：服务开了 --api-key 时，两种请求都得带 token。
+	protocol.SetAuth(req, token)
 
 	resp, err := m.httpClient().Do(req)
 	if err != nil {

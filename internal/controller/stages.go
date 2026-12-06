@@ -886,6 +886,8 @@ func (r *Reconciler) podsFor(cr *modelcanaryv1alpha1.ModelCanary) *pod.Manager {
 	pm.ServicePort = cr.Spec.ServicePort
 	pm.Now = r.now
 	pm.WarmupPath = cr.Spec.ReadinessPath
+	// 预热和探测共用同一套鉴权：服务开了 --api-key 时两边都得带 token。
+	pm.AuthSecretRef = cr.Spec.Runtime.AuthSecretRef
 	if pm.WarmupModel == "" {
 		pm.WarmupModel = probeModelID(cr)
 	}

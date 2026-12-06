@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/auth"
 )
 
 // 判定阈值都是设计文档写死的数，不做成配置（详细设计 5.2、8.2）：
@@ -78,6 +79,9 @@ type Prober1 struct {
 	Timeout time.Duration
 	// Now 用于测 TTFT 和加载窗口；为 nil 时用 time.Now。
 	Now func() time.Time
+	// Tokens 解析 spec.runtime.authSecretRef 指向的 Bearer token。
+	// nil（或没配 authSecretRef）表示目标服务不校验鉴权。
+	Tokens auth.TokenSource
 }
 
 // probeOutcome 是单个 Pod 一轮的产物。并发 worker 只写自己的下标，
@@ -114,6 +118,15 @@ func (p *Prober1) ProbeAll(ctx context.Context, pods []*corev1.Pod, spec v1alpha
 	timeout := p.timeoutFor(spec)
 	client := newProbeClient(timeout)
 	defer client.CloseIdleConnections()
+
+	// 鉴权 token 一轮取一次：同一个 CR 的所有 Pod 共用一个 token，
+	// 每个 Pod 各读一次 Secret 只会把 Secret 变成热点。
+	token, err := p.tokenFor(ctx, pods, spec)
+	if err != nil {
+		// 读不到 token 不是某个 Pod 的错，不能记进失败计数：
+		// 否则 Secret 配错会让所有 Pod 被判未就绪并触发重建。交给 reconcile 的错误路径。
+		return result, err
+	}
 
 	// 先串行整理出要探测的工作项，再并发跑。状态在并发前各自拷一份，
 	// 这样不需要在工作协程里读写共享 map。
@@ -156,7 +169,7 @@ func (p *Prober1) ProbeAll(ctx context.Context, pods []*corev1.Pod, spec v1alpha
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			w := works[i]
-			outcomes[i] = p.probePod(ctx, client, timeout, w.pod, w.slot, w.key, w.state, spec)
+			outcomes[i] = p.probePod(ctx, client, timeout, w.pod, w.slot, w.key, w.state, spec, token)
 		}(i)
 	}
 	wg.Wait()
@@ -185,6 +198,7 @@ func (p *Prober1) probePod(
 	key string,
 	st v1alpha1.ProbeState,
 	spec v1alpha1.ModelCanarySpec,
+	token string,
 ) probeOutcome {
 	now := p.now()
 	container := mainContainerStatus(pod, spec)
@@ -239,7 +253,7 @@ func (p *Prober1) probePod(
 	// ---- 3. 取模型 id（按 Pod 缓存进 modelID） ----
 	base := probeBaseURL(pod, spec)
 	if st.ModelID == "" {
-		modelID, perr := p.fetchModelID(ctx, client, timeout, base, spec)
+		modelID, perr := p.fetchModelID(ctx, client, timeout, base, spec, token)
 		if perr != nil {
 			// 取不到就本轮判未就绪（详细设计 5.2）。
 			return p.failed(key, &st, res, withPrefix(perr, "取模型 id："), containerReady, restarted)
@@ -250,7 +264,7 @@ func (p *Prober1) probePod(
 	path := readinessPath(spec)
 
 	// ---- 4. 探测一：短 prompt，max_tokens=1，200 且有 token ----
-	body, _, perr := p.postProbe(ctx, client, timeout, base, spec, st.ModelID, probeOnePrompt)
+	body, _, perr := p.postProbe(ctx, client, timeout, base, spec, st.ModelID, probeOnePrompt, token)
 	if perr != nil {
 		return p.failed(key, &st, res, withPrefix(perr, "探测一："), containerReady, restarted)
 	}
@@ -268,7 +282,7 @@ func (p *Prober1) probePod(
 	}
 
 	// 探测二：512 token 输入，max_tokens=1，判首 token 延迟
-	body, ttft, perr := p.postProbe(ctx, client, timeout, base, spec, st.ModelID, probeTwoText())
+	body, ttft, perr := p.postProbe(ctx, client, timeout, base, spec, st.ModelID, probeTwoText(), token)
 	if perr != nil {
 		return p.failed(key, &st, res, withPrefix(perr, "探测二："), containerReady, restarted)
 	}

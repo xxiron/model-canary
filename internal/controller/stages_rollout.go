@@ -1217,7 +1217,7 @@ func (r *Reconciler) runtimeSnapshotOf(
 
 	var secret corev1.Secret
 	key := types.NamespacedName{Namespace: cr.Namespace, Name: snap.AuthSecretRef}
-	if err := r.Get(ctx, key, &secret); err != nil {
+	if err := r.secretReader().Get(ctx, key, &secret); err != nil {
 		return nil, fmt.Errorf("controller: 读取 spec.runtime.authSecretRef=%q: %w", snap.AuthSecretRef, err)
 	}
 	sum := sha256.Sum256(secret.Data[modelcanaryv1alpha1.AuthTokenKey])
@@ -1240,7 +1240,7 @@ func (r *Reconciler) verifyStableCredential(
 
 	var secret corev1.Secret
 	key := types.NamespacedName{Namespace: cr.Namespace, Name: snap.AuthSecretRef}
-	if err := r.Get(ctx, key, &secret); err != nil {
+	if err := r.secretReader().Get(ctx, key, &secret); err != nil {
 		return fmt.Errorf("回滚要用的 Secret %q 已不可读（%v）。回滚会用这套凭据发布，凭据不可用时不继续；请恢复 Secret %q 后重试",
 			snap.AuthSecretRef, err, snap.AuthSecretRef)
 	}

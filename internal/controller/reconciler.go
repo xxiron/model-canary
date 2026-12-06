@@ -66,6 +66,22 @@ type Reconciler struct {
 	// 当前在哪个阶段，迁移时成对加减。不能靠裸 Inc/Dec，重启后第一次迁移会把旧阶段减成负数。
 	phaseMu sync.Mutex
 	phaseOf map[types.NamespacedName]modelcanaryv1alpha1.Phase
+
+	// APIReader 是直读 apiserver 的 reader。
+	//
+	// 读 Secret 必须走它，不能用 Client：Client 是带缓存的，第一次读某个类型会建 informer，
+	// 于是控制器需要 list/watch 全集群 Secret——为了一个 token 把所有权凭据拉进内存，
+	// 权限和内存都不划算。实跑时踩过：只给了 get，缓存 informer 起不来，
+	// 第一次发布就卡在 Preflight。
+	APIReader client.Reader
+}
+
+// secretReader 返回读 Secret 用的 reader：优先直读 apiserver，测试里退回 Client。
+func (r *Reconciler) secretReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 // +kubebuilder:rbac:groups=modelcanary.model-canary.io,resources=modelcanaries,verbs=get;list;watch;create;update;patch;delete
@@ -76,6 +92,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 

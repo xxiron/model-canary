@@ -159,7 +159,7 @@ func ModelIDs(ctx context.Context, c *http.Client, base string, timeout time.Dur
 	if err != nil {
 		return nil, &Error{Kind: ErrResponse, Msg: "构造 /v1/models 请求失败", Err: err}
 	}
-	setAuth(req, token)
+	SetAuth(req, token)
 
 	resp, err := c.Do(req)
 	if err != nil {
@@ -223,7 +223,7 @@ func Completion(
 		return nil, 0, &Error{Kind: ErrResponse, Msg: "构造请求失败", Err: err}
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	setAuth(httpReq, req.AuthToken)
+	SetAuth(httpReq, req.AuthToken)
 
 	if now == nil {
 		now = time.Now
@@ -248,11 +248,11 @@ func Completion(
 	return body, ttft, nil
 }
 
-// setAuth 按 OpenAI 兼容服务的惯例挂 Bearer token。
+// SetAuth 按 OpenAI 兼容服务的惯例挂 Bearer token。
 //
 // 空 token 表示该服务不校验鉴权，不发空的 Authorization 头：某些网关看到
 // 空的 Authorization 会直接返回 401，而没这个头时反而放行。
-func setAuth(req *http.Request, token string) {
+func SetAuth(req *http.Request, token string) {
 	if strings.TrimSpace(token) == "" {
 		return
 	}

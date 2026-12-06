@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/xxiron/model-canary/internal/analyze"
+	"github.com/xxiron/model-canary/internal/auth"
 	"github.com/xxiron/model-canary/internal/clock"
 	"github.com/xxiron/model-canary/internal/pod"
 	"github.com/xxiron/model-canary/internal/probe"
@@ -73,6 +74,11 @@ func (r ReconcileResult) Result() ctrl.Result {
 func NewReconciler(mgr ctrl.Manager) *Reconciler {
 	clk := clock.Real{}
 
+	// 鉴权 token 的来源：探测与预热共用同一个实例，缓存也共用。
+	// 用 APIReader 而不是缓存 Client：为 Secret 建全量 informer 等于把集群里所有
+	// Secret 拉进内存，为了一个 token 不值得。
+	tokens := &auth.FromSecret{Reader: mgr.GetAPIReader()}
+
 	r := &Reconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -80,16 +86,18 @@ func NewReconciler(mgr ctrl.Manager) *Reconciler {
 		// Reader 必须是 APIReader（直读 apiserver），不能是带缓存的 Client：
 		// 409 冲突后从缓存重读很可能拿到同一份陈旧对象，5 次重试全空转。
 		Status: &StatusStore{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()},
+		// 读 Secret 也走直读：带缓存会逼出全集群 Secret 的 informer（见 Reconciler.APIReader）。
+		APIReader: mgr.GetAPIReader(),
 		// GetEventRecorderFor 是旧 events API，新的 GetEventRecorder 换的是另一套类型，
 		// 事件记录器整条链路（去重、9.1 计数）都建在旧接口上，迁移要一起改，单开一轮做。
 		//nolint:staticcheck // 见上
 		Events:  NewEventRecorder(mgr.GetEventRecorderFor("modelcanary-controller"), nil),
 		SM:      StateMachine{},
-		Pods:    &pod.Manager{Client: mgr.GetClient()},
+		Pods:    &pod.Manager{Client: mgr.GetClient(), Tokens: tokens},
 		Traffic: &traffic.Manager{Client: mgr.GetClient()},
 		// 探测和采样都依赖时间（加载窗口、基线 TTL）。不注入时钟的话，
 		// envtest 快进假时钟时它们仍按真实时间算，用例表现与生产不一致。
-		Prober:   &probe.Prober1{Now: clk.Now},
+		Prober:   &probe.Prober1{Now: clk.Now, Tokens: tokens},
 		Analyzer: &analyze.Analyzer1{Clock: clk},
 	}
 	// 9.1 的 status_write_total 从 StatusStore 内部打点，用回调接回来，

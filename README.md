@@ -228,7 +228,7 @@ kubectl run -it --rm curl --image=curlimages/curl --restart=Never -- \
 | `failedTTLSeconds` | `3600` | `Failed` 现场保留多久，`0` 表示不自动清理 |
 | `runtime.protocol` | `openai` | 本期只支持 `openai` |
 | `runtime.model` | 空 | 留空时从 `/v1/models` 发现；返回多个模型会报错，要求显式指定 |
-| `runtime.authSecretRef` | 空 | 同 namespace 的 Secret 名，key 是 `token`；只存引用与哈希，不存明文 |
+| `runtime.authSecretRef` | 空 | 同 namespace 的 Secret 名，key 是 `token`；探测与预热会带 `Authorization: Bearer` |
 | `analysis.enabled` | 未写视为 `true` | `false` 时整段跳过，连 `/metrics` 都不抓 |
 | `analysis.duration` | `300` | 观察期长度，下限 90 |
 | `analysis.failureThreshold` | `3` | 连续几个采样点不达标就回滚 |
@@ -272,10 +272,6 @@ analysis:
 
 ## 限制
 
-- **探针和预热不带 Bearer token**。`runtime.authSecretRef` 只用于记录快照与回滚校验，
-  探测请求本身还没接鉴权；服务端要求鉴权时，探测会一直 401。
-- **默认 RBAC 不允许读 Secret**。要启用凭据快照，得给 manager 的 ClusterRole 补
-  `secrets get`。
 - **显存判定看节点标签，不看实际占用**。Pod 实际用了多少显存控制器不知道，
   所以 `modelMemoryBytes` 写小了会 OOM，写大了会白占容量。GPU 卡数由调度器分配，
   控制器只按声明校验——卡不够时 Pod 会 Pending，控制器会判「容量够但调度不上」并给出
@@ -286,6 +282,36 @@ analysis:
   或不存在的 Pod。
 - **Webhook 挂掉会挡住新建和更新**（`failurePolicy: Fail`），删 CR 也会卡在 `Terminating`。
   部署时配 PDB、监控 webhook 可用性。
+
+## 服务要求鉴权
+
+推理服务开了 API key（比如 vLLM 的 `--api-key`）时，探测和预热都要带同一个 token，
+否则 Pod 永远过不了 `ProbePassed`、发布必然回滚。配一个 Secret 和 `runtime.authSecretRef` 即可：
+
+```bash
+kubectl -n default create secret generic qwen-token --from-literal=token='你的 API key'
+```
+
+```yaml
+spec:
+  runtime:
+    protocol: openai
+    authSecretRef: qwen-token   # 同 namespace 的 Secret 名，key 必须是 token
+```
+
+几条要点：
+
+- **Token 从 Secret 的 `token` 键读**，值原样放进 `Authorization: Bearer <值>`。
+- **提示：控制器需要 `secrets get` 权限**（`config/rbac` 里已包含）。
+  它只读 `authSecretRef` 指到的那个名字，且走直读 apiserver，
+  **不会**为 Secret 建 informer——给 `get` 就够，不需要 `list/watch`，也就不会把全集群
+  Secret 拉进内存。
+- Token 有 60 秒缓存：改完 Secret 最多等一分钟生效，不用重启控制器。
+- **回滚会校验凭据**：发布时把 token 的 sha256 记进 `status.stableRuntime.authSecretHash`，
+  回滚前比对。Secret 在发布期间被改过或删了，回滚会明确失败并置 `Failed`，
+  而不是拿一套新凭据静默回滚。
+- 读不到 Secret 时是**配置错误**，不会记进某个 Pod 的探测失败计数（否则会触发一波无意义的重建）。
+  事件里会写清是哪个 Secret 读不到。
 
 ## 排障
 
@@ -302,6 +328,7 @@ kubectl logs -n model-canary-system deploy/model-canary-controller-manager
 | `CapacityInsufficient` | 事件里写了差多少字节；确认 `modelMemoryBytes` 是否写大、是否还有旧副本占着 |
 | Pod 一直 `Pending` | `kubectl describe pod` 的调度事件；`nvidia.com/gpu` 是否还有余量；device plugin 是否在跑 |
 | 探针一直失败 | Pod 是否 Running、`servicePort` 和 `containerPort` 是否一致、`/v1/models` 返回的 id 是否和实际一致、网络策略 |
+| 探测报 `返回 HTTP 401` | 服务开了 API key 但没配 `runtime.authSecretRef`，或 Secret 里的 `token` 不是服务认的那个 |
 | `ServiceConflict` | 同 namespace 是否已有一个同名但控制器不拥有的 Service |
 | `PropagationTimeout` | EndpointSlice 的 endpoint 数、Pod 上的 `model-canary/release` 标签 |
 | `AnalysisInconclusive` | 指标端点、`analysis.metrics` 里的指标名、`analysis.endpoint` 是否指错端口 |

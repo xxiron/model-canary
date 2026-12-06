@@ -19,9 +19,11 @@ package controller
 import (
 	"context"
 	"slices"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,6 +61,11 @@ type Reconciler struct {
 	Traffic  *traffic.Manager
 	Prober   probe.Prober
 	Analyzer analyze.Analyzer
+
+	// phaseOf / phaseMu 是 model_canary_phase 的本地账本：记录本进程见过的每个 CR
+	// 当前在哪个阶段，迁移时成对加减。不能靠裸 Inc/Dec，重启后第一次迁移会把旧阶段减成负数。
+	phaseMu sync.Mutex
+	phaseOf map[types.NamespacedName]modelcanaryv1alpha1.Phase
 }
 
 // +kubebuilder:rbac:groups=modelcanary.model-canary.io,resources=modelcanaries,verbs=get;list;watch;create;update;patch;delete
@@ -89,9 +96,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	cr, err := r.Status.Get(ctx, req.NamespacedName)
 	if err != nil {
-		// 对象被删了：正常结束。
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		// 对象被删了：把它的阶段计数摘掉再结束，否则 gauge 会一直留着这个 CR。
+		if client.IgnoreNotFound(err) == nil {
+			r.forgetPhase(req.NamespacedName)
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
+
+	// 每个 CR 每轮都把当前阶段记进本地账本：gauge 才有「各阶段 CR 数」的含义，
+	// 而不是「本进程观察到的迁移次数」（后者重启后会漂成负数）。
+	r.trackPhase(req.NamespacedName, cr.Status.Phase)
 
 	// 日志固定带 rollout / phase / revision / pod 四个 kv（详细设计 12.5）。
 	log = log.WithValues("phase", cr.Status.Phase, "revision", shortDigest(cr.Status.ActiveRevision))
@@ -255,7 +270,7 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelcanaryv1alpha1.Mod
 	// 9.1：阶段迁移的指标。放在状态写入之前打点：指标是旁路，
 	// 它失败不该影响状态机唯一的写入口。
 	if next != prev {
-		r.observePhase(prev, next)
+		r.trackPhase(client.ObjectKeyFromObject(cr), next)
 		r.observePhaseStalled(prev, cr.Status.PhaseStartedAt, now)
 	}
 

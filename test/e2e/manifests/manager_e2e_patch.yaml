@@ -1,7 +1,7 @@
 # e2e 专用调整。
 #
 # 1. metrics 改成明文 :8080：默认 HTTPS + authn/authz 需要额外证书和 RBAC 代理，
-#    实跑时只想 curl 一下 model_rollout_* 指标，走明文最省事。
+#    实跑时只想 curl 一下 model_canary_* 指标，走明文最省事。
 # 2. 资源上限放大：manager 的 informer 缓存要装下整个集群的 Pod/Node/Service/EndpointSlice，
 #    模板里的 128Mi 太紧（kubebuilder 的默认值是按空集群给的）。
 - op: replace

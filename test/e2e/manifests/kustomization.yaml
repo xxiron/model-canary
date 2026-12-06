@@ -3,7 +3,7 @@
 # 和 config/default 的差别只有三处：
 #   1. 去掉 certmanager 目录（本机没有 cert-manager，证书用 openssl 自签后手工建 Secret）；
 #   2. manager 镜像换成 test/e2e 构建的本地镜像；
-#   3. metrics 走明文 :8080，方便 port-forward 直接 curl 到 model_rollout_* 指标
+#   3. metrics 走明文 :8080，方便 port-forward 直接 curl 到 model_canary_* 指标
 #      （默认是 HTTPS + authn/authz，实跑时反而挡路）。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization

@@ -21,12 +21,13 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
-// 本文件实现详细设计 9.1 的 model_rollout_* 指标。
+// 本文件实现详细设计 9.1 的 model_canary_* 指标。
 //
 // 只定义设计里列出的那些，**不重复实现 controller-runtime / client-go 已有的**
 // （reconcile_total、reconcile_errors_total、workqueue_depth、reconcile_time_seconds、
@@ -47,7 +48,7 @@ var (
 	// revisionHistory 的 result 枚举）。中途的阶段迁移不计。
 	rolloutTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "model_rollout_rollout_total",
+			Name: "model_canary_rollout_total",
 			Help: "ModelCanary 发布完成次数，按 result 分（Succeeded/Failed/Aborted）。",
 		},
 		[]string{"result"},
@@ -57,7 +58,7 @@ var (
 	// 用 status.rolloutStartedAt 到写入历史的时刻，跨控制器重启仍然正确。
 	rolloutDurationSeconds = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "model_rollout_rollout_duration_seconds",
+			Name:    "model_canary_rollout_duration_seconds",
 			Help:    "ModelCanary 发布耗时（秒），从进 Preflight 到终局。",
 			Buckets: []float64{30, 60, 120, 300, 600, 1200, 1800, 3600, 7200},
 		},
@@ -67,7 +68,7 @@ var (
 	// rollbackTotal 按触发来源计数回滚（自动失败回滚 / 人工中止）。
 	rollbackTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "model_rollout_rollback_total",
+			Name: "model_canary_rollback_total",
 			Help: "ModelCanary 回滚次数，按 source 分（Auto/Manual）。",
 		},
 		[]string{"source"},
@@ -76,7 +77,7 @@ var (
 	// rollbackDurationSeconds 是一次回滚从进 RollingBack 到 RolledBack 的耗时。
 	rollbackDurationSeconds = prometheus.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "model_rollout_rollback_duration_seconds",
+			Name:    "model_canary_rollback_duration_seconds",
 			Help:    "ModelCanary 回滚耗时（秒），从进 RollingBack 到 RolledBack。",
 			Buckets: []float64{10, 30, 60, 120, 300, 600, 1200, 1800},
 		},
@@ -86,7 +87,7 @@ var (
 	// 两者处置完全不同，所以要分开：前者加卡，后者补节点标签（12.4）。
 	capacityRejectedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "model_rollout_capacity_rejected_total",
+			Name: "model_canary_capacity_rejected_total",
 			Help: "ModelCanary 容量拒绝次数，按 reason 分（CapacityInsufficient/NodeCapacityUnknown）。",
 		},
 		[]string{labelReason},
@@ -95,7 +96,7 @@ var (
 	// pendingTotal 按原因计数 Pod 长时间 Pending（显存不够 / 调度 / 镜像）。
 	pendingTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "model_rollout_pending_total",
+			Name: "model_canary_pending_total",
 			Help: "ModelCanary 的 Pod 长时间 Pending 次数，按 reason 分。",
 		},
 		[]string{labelReason},
@@ -108,7 +109,7 @@ var (
 	// 再用 phaseGauge 汇总 —— 见 observePhase。
 	phaseGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "model_rollout_phase",
+			Name: "model_canary_phase",
 			Help: "当前处于各阶段的 ModelCanary 数量。",
 		},
 		[]string{labelPhase},
@@ -118,7 +119,7 @@ var (
 	// label 只有 phase，不带 CR 名：CR 数量本身可能很多，逐 CR 打点会让 cardinality 失控。
 	phaseStalledSeconds = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "model_rollout_phase_stalled_seconds",
+			Name:    "model_canary_phase_stalled_seconds",
 			Help:    "ModelCanary 在进入下一阶段前停留的时长（秒），按 phase 分。",
 			Buckets: []float64{30, 60, 120, 300, 600, 1200, 1800, 3600},
 		},
@@ -129,7 +130,7 @@ var (
 	// 写失败率高说明 apiserver 有压力或对象在频繁冲突（6.3）。
 	statusWriteTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "model_rollout_status_write_total",
+			Name: "model_canary_status_write_total",
 			Help: "ModelCanary 的 status 写入次数，按 action/outcome 分。",
 		},
 		[]string{"action", "outcome"},
@@ -139,7 +140,7 @@ var (
 	// suppressed 这一维很关键：它能量化「9.1 的 5 分钟去重到底压掉了多少」。
 	eventTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "model_rollout_event_total",
+			Name: "model_canary_event_total",
 			Help: "ModelCanary 的 Event 发送次数，按 reason/outcome 分（emitted/suppressed）。",
 		},
 		[]string{labelReason, "outcome"},
@@ -168,18 +169,43 @@ func init() {
 // 也便于将来把 metrics 换成接口做测试。这里刻意不做成接口：指标是旁路，
 // 单测直接看 prometheus 的 testutil 就够了，没必要为它引入一层抽象。
 
-// observePhase 在阶段迁移时调用：给新阶段 +1、给旧阶段 -1。
+// trackPhase 维护「每个 CR 当前在哪个阶段」，并把 phaseGauge 调成各阶段的 CR 数。
 //
-// 用 GaugeVec 的 Inc/Dec 而不是每次全量重算：全量重算要列全部 CR，
-// 而 reconciler 是单 worker，多一次全量列表不值得。
-func (r *Reconciler) observePhase(from, to v1alpha1.Phase) {
-	if from == to {
+// 为什么不能用裸 Inc/Dec：进程重启后 gauge 从 0 开始，而第一个 CR 的第一次迁移是
+// Idle → Preflight，直接 Dec(Idle) 就把 Idle 减成了 -1。实跑时看到的就是
+// `model_canary_phase{phase="Idle"} 0`，而实际有一个 CR 正停在 Idle。
+//
+// 改成「先见过才减」：第一次见到某个 CR 只加不减，之后阶段变了才成对加减。
+// 代价是进程重启后到各 CR 第一次被 reconcile 之前，gauge 是偏小的——这比负数好，
+// 而且稳态 30 秒一轮，很快就补齐。
+func (r *Reconciler) trackPhase(key types.NamespacedName, phase v1alpha1.Phase) {
+	if phase == "" {
 		return
 	}
-	if from != "" {
-		phaseGauge.WithLabelValues(string(from)).Dec()
+
+	r.phaseMu.Lock()
+	defer r.phaseMu.Unlock()
+	if r.phaseOf == nil {
+		r.phaseOf = map[types.NamespacedName]v1alpha1.Phase{}
 	}
-	phaseGauge.WithLabelValues(string(to)).Inc()
+	if prev, seen := r.phaseOf[key]; seen {
+		if prev == phase {
+			return
+		}
+		phaseGauge.WithLabelValues(string(prev)).Dec()
+	}
+	phaseGauge.WithLabelValues(string(phase)).Inc()
+	r.phaseOf[key] = phase
+}
+
+// forgetPhase 在 CR 被删除时把它从 gauge 里摘掉，否则计数会越积越多。
+func (r *Reconciler) forgetPhase(key types.NamespacedName) {
+	r.phaseMu.Lock()
+	defer r.phaseMu.Unlock()
+	if prev, seen := r.phaseOf[key]; seen {
+		phaseGauge.WithLabelValues(string(prev)).Dec()
+		delete(r.phaseOf, key)
+	}
 }
 
 // observePhaseStalled 在离开一个阶段时记录它停留了多久（9.1 的 phase_stalled_seconds）。

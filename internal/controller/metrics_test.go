@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/xxiron/model-canary/api/v1alpha1"
 )
@@ -48,24 +49,54 @@ func TestMetricsAreRegistered(t *testing.T) {
 // 阶段迁移时：新阶段 +1、旧阶段 -1（用了 Inc/Dec 才不会泄漏）。
 func TestObservePhaseMovesTheGauge(t *testing.T) {
 	r := &Reconciler{}
+	key := types.NamespacedName{Namespace: "default", Name: "phase-test"}
 
 	beforeScaleOut := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseScaleOut)))
 	beforeWarming := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseWarming)))
 
-	r.observePhase(v1alpha1.PhaseScaleOut, v1alpha1.PhaseWarming)
+	r.trackPhase(key, v1alpha1.PhaseScaleOut)
+	r.trackPhase(key, v1alpha1.PhaseWarming)
 
-	if got := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseScaleOut))); got != beforeScaleOut-1 {
-		t.Fatalf("旧阶段计数 = %v，应为 %v（离开就该减）", got, beforeScaleOut-1)
+	if got := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseScaleOut))); got != beforeScaleOut {
+		t.Fatalf("旧阶段计数 = %v，应为 %v（迁移后回到原值）", got, beforeScaleOut)
 	}
 	if got := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseWarming))); got != beforeWarming+1 {
 		t.Fatalf("新阶段计数 = %v，应为 %v（进入就该加）", got, beforeWarming+1)
 	}
 
-	// 同阶段自迁移不能动计数（否则重复迁移会把 gauge 推成负数）。
-	r.observePhase(v1alpha1.PhaseWarming, v1alpha1.PhaseWarming)
+	// 同阶段重复上报不能动计数。
+	r.trackPhase(key, v1alpha1.PhaseWarming)
 	if got := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseWarming))); got != beforeWarming+1 {
-		t.Fatalf("同阶段迁移不该改计数，实际 %v", got)
+		t.Fatalf("同阶段重复上报不该改计数，实际 %v", got)
 	}
+
+	// CR 删除时要摘掉，否则计数只增不减。
+	r.forgetPhase(key)
+	if got := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseWarming))); got != beforeWarming {
+		t.Fatalf("删除后计数 = %v，应回到 %v", got, beforeWarming)
+	}
+}
+
+// 进程重启后第一次见到某个 CR：只能加，不能把没数过的旧阶段减成负数。
+//
+// 实跑踩过：重启后第一个迁移是 Idle → Preflight，裸 Dec(Idle) 让
+// model_canary_phase{phase="Idle"} 变成 -1，看起来像有负数的 CR。
+func TestTrackPhaseNeverGoesNegative(t *testing.T) {
+	r := &Reconciler{}
+	key := types.NamespacedName{Namespace: "default", Name: "restart-test"}
+
+	beforeIdle := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseIdle)))
+	beforePreflight := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhasePreflight)))
+
+	// 新进程里第一次就报 Preflight：Idle 从没被数过，不能减。
+	r.trackPhase(key, v1alpha1.PhasePreflight)
+	if got := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhaseIdle))); got != beforeIdle {
+		t.Fatalf("Idle 计数 = %v，应为 %v（没数过不能减）", got, beforeIdle)
+	}
+	if got := testutil.ToFloat64(phaseGauge.WithLabelValues(string(v1alpha1.PhasePreflight))); got != beforePreflight+1 {
+		t.Fatalf("Preflight 计数 = %v，应为 %v", got, beforePreflight+1)
+	}
+	r.forgetPhase(key)
 }
 
 // 容量拒绝按 reason 分开计：CapacityInsufficient 要加卡、NodeCapacityUnknown 补标签，

@@ -31,9 +31,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/protocol"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/protocol"
 )
 
 // defaultMetricsTimeout 是单次拉 /metrics 的默认超时。
@@ -41,7 +41,7 @@ import (
 const defaultMetricsTimeout = 4 * time.Second
 
 // stateTTL 是差分状态的最长保留时间。
-// Analyzer1 在 Reconciler 里是单例，会被多个 ModelRollout 共用：每次采样只能更新
+// Analyzer1 在 Reconciler 里是单例，会被多个 ModelCanary 共用：每次采样只能更新
 // 本次出现的 Pod，不能整体替换状态，否则两个发布交替采样会互相清掉基线。
 // 已经不再出现的 Pod（发布结束、Pod 删除）过这么久清掉，避免 Map 随发布次数变大。
 const stateTTL = 30 * time.Minute
@@ -115,7 +115,7 @@ type Analyzer1 struct {
 	// 抓取期间基线被别的 goroutine 改过时不能拿旧快照做差。
 	gen uint64
 	// prev 是每个 Pod 上一轮抓取的累计快照，histogram 差分要用（详细设计 5.3）。
-	// 键是 Pod UID。Analyzer1 被所有 ModelRollout 共用，所以只能增改本次出现的 Pod，
+	// 键是 Pod UID。Analyzer1 被所有 ModelCanary 共用，所以只能增改本次出现的 Pod，
 	// 不能整体替换，否则两个发布交替采样会互相清掉基线。
 	prev map[string]*podSample
 }
@@ -507,7 +507,7 @@ func rebaseline(err error) bool {
 
 // updateLocked 把本次抓取的快照合并进差分状态。调用方必须持有 a.mu。
 //
-// 只更新本次出现的 Pod，不清掉其它 ModelRollout 的状态：Analyzer1 是 Reconciler
+// 只更新本次出现的 Pod，不清掉其它 ModelCanary 的状态：Analyzer1 是 Reconciler
 // 里的单例，两个发布交替采样时不能互相冲掉基线。
 func (a *Analyzer1) updateLocked(cur map[string]*podSample, now time.Time) {
 	if a.prev == nil {

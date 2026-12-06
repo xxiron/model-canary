@@ -1,4 +1,4 @@
 ## Append samples of your project ##
 resources:
-- modelrollout_v1alpha1_modelrollout.yaml
+- modelcanary_v1alpha1_modelcanary.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

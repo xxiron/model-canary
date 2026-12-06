@@ -1,6 +1,6 @@
 # 容量拒绝的实跑用例：显存声明 64GiB，超过节点 32GiB，Preflight 必判 CapacityInsufficient。
-apiVersion: modelrollout.model-rollout.io/v1alpha1
-kind: ModelRollout
+apiVersion: modelcanary.model-canary.io/v1alpha1
+kind: ModelCanary
 metadata:
   name: fake-qwen-toobig
   namespace: llm
@@ -41,7 +41,7 @@ spec:
     spec:
       containers:
         - name: vllm
-          image: model-rollout/fake-model:1
+          image: model-canary/fake-model:1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

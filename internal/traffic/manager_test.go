@@ -34,7 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 const (
@@ -77,18 +77,18 @@ func newTestManager(t *testing.T, objs ...client.Object) (*Manager, client.Clien
 	return &Manager{Client: c, Now: testNow}, c
 }
 
-func newTestCR() *v1alpha1.ModelRollout {
-	return &v1alpha1.ModelRollout{
+func newTestCR() *v1alpha1.ModelCanary {
+	return &v1alpha1.ModelCanary{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: v1alpha1.GroupVersion.String(),
-			Kind:       "ModelRollout",
+			Kind:       "ModelCanary",
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      testCRName,
 			Namespace: testNamespace,
 			UID:       testCRUID,
 		},
-		Spec: v1alpha1.ModelRolloutSpec{
+		Spec: v1alpha1.ModelCanarySpec{
 			Replicas:    2,
 			Revision:    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			ServicePort: 8000,
@@ -104,7 +104,7 @@ func ownedService(selector map[string]string) *corev1.Service {
 			Namespace: testNamespace,
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: v1alpha1.GroupVersion.String(),
-				Kind:       "ModelRollout",
+				Kind:       "ModelCanary",
 				Name:       testCRName,
 				UID:        testCRUID,
 			}},
@@ -165,7 +165,7 @@ func TestEnsureServiceCreatesMissingService(t *testing.T) {
 		t.Fatalf("Service 的 ownerReferences = %v, 期望正好一条", svc.OwnerReferences)
 	}
 	ref := svc.OwnerReferences[0]
-	if ref.UID != testCRUID || ref.Kind != "ModelRollout" ||
+	if ref.UID != testCRUID || ref.Kind != "ModelCanary" ||
 		ref.APIVersion != v1alpha1.GroupVersion.String() || ref.Name != testCRName {
 		t.Fatalf("ownerReference 没有指向本 CR: %+v", ref)
 	}
@@ -276,7 +276,7 @@ func TestEnsureServiceRejectsForeignService(t *testing.T) {
 			name: "ownerReference 指向别的 CR",
 			owners: []metav1.OwnerReference{{
 				APIVersion: v1alpha1.GroupVersion.String(),
-				Kind:       "ModelRollout",
+				Kind:       "ModelCanary",
 				Name:       "other",
 				UID:        types.UID("uid-other"),
 			}},

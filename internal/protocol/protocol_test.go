@@ -28,7 +28,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // BuildBody 的两条路径字段名不一样，这是 OpenAI 兼容协议里最容易写错的地方：

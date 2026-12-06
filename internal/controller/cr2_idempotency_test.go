@@ -27,7 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // CR2 #11：AppendHistory 必须幂等。
@@ -42,7 +42,7 @@ func TestAppendHistoryIsIdempotent(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(NewTestScheme()).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	store := &StatusStore{Client: c}
@@ -79,7 +79,7 @@ func TestAppendHistoryKeepsDistinctRecords(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(NewTestScheme()).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	store := &StatusStore{Client: c}
@@ -115,7 +115,7 @@ func TestAppendHistoryUsesInjectedClock(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(NewTestScheme()).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	store := &StatusStore{Client: c}

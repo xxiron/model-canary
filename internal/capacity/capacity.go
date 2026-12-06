@@ -20,7 +20,7 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // Mode 是容量计算的调用场景（详细设计 5.1）。
@@ -40,7 +40,7 @@ const (
 // Occupant 是占用清单的一项，由 Reconciler 列 Pod 得到。
 //
 // 统计口径（详细设计 5.1）：
-//   - 所有带 model-rollout/name 标签的 Pod 都要出现在这里，包括标记了删除但还没消失的，
+//   - 所有带 model-canary/name 标签的 Pod 都要出现在这里，包括标记了删除但还没消失的，
 //     它们的显存还没释放，不计入会判出并不存在的空闲；
 //   - RequestsGPU 为 false 的 Pod（没申请 nvidia.com/gpu）只计字节，不占卡位。
 type Occupant struct {
@@ -50,7 +50,7 @@ type Occupant struct {
 	Release string
 	// Node 是它当前所在的节点，未绑定节点时为空。
 	Node string
-	// Bytes 是它建 Pod 时写进 model-rollout/memory-bytes 注解的声明值。
+	// Bytes 是它建 Pod 时写进 model-canary/memory-bytes 注解的声明值。
 	Bytes int64
 	// RequestsGPU 表示这个 Pod 申请了 nvidia.com/gpu，会占一个卡位。
 	RequestsGPU bool
@@ -63,14 +63,14 @@ type Occupant struct {
 // release 模式就没法实现。这样 Planner 仍然是纯函数，能单测（详细设计 5.1）。
 type NodeCandidate struct {
 	Name string
-	// TotalBytes 是 model-rollout/gpu-memory-bytes 标签的值。
+	// TotalBytes 是 model-canary/gpu-memory-bytes 标签的值。
 	TotalBytes int64
 	// GPUAllocatable 是 nvidia.com/gpu 的可分配量。
 	// 开了共享之后 device plugin 会把它放大成 物理卡数 × 倍数，不能直接当卡数用。
 	GPUAllocatable int64
 	// GPUMultiplier 是 nvidia.com/gpu.replicas 的值，至少为 1。
 	GPUMultiplier int32
-	// HasCapacityLabel 为 false 表示节点缺 model-rollout/gpu-memory-bytes 标签，
+	// HasCapacityLabel 为 false 表示节点缺 model-canary/gpu-memory-bytes 标签，
 	// 或标签值不是正整数。这种节点跳过，reason 用 NodeCapacityUnknown。
 	HasCapacityLabel bool
 }
@@ -140,7 +140,7 @@ func (CapacityPlanner) Plan(req PlanRequest) Plan {
 	// MemoryBytes 是后面所有除法的分母，必须自己校验。
 	//
 	// 这是整个 operator 唯一的 panic 风险点，而 manager 是单进程单 worker：
-	// 一次除零 panic 会让 manager 崩溃重启，**所有** ModelRollout 一起停摆。
+	// 一次除零 panic 会让 manager 崩溃重启，**所有** ModelCanary 一起停摆。
 	// 正常路径上 validating webhook 会拒绝 modelMemoryBytes<=0，但 webhook 可以被关掉
 	// （cmd/main.go 的 ENABLE_WEBHOOKS=false），也可能有对象在 webhook 上线之前就落盘了。
 	// 纯函数必须自带断言，不能依赖调用方。

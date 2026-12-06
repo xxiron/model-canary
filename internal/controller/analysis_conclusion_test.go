@@ -31,9 +31,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/analyze"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/analyze"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // 观察期到期但一个有效点都没有：放行、写 inconclusive、发警告事件。

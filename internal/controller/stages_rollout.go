@@ -33,10 +33,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/capacity"
-	"github.com/xxiron/model-rollout/internal/pod"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/capacity"
+	"github.com/xxiron/model-canary/internal/pod"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // errServiceConflict 是内部信号：同名 Service 不归本 CR 管，已经置 Failed 并发过 Event。
@@ -51,7 +51,7 @@ var errServiceConflict = errors.New("controller: Service 归属冲突，已置 F
 // 所以这里只把输入包成事件交给 SM.Next，phase 由 transition 写。
 func (r *Reconciler) runIdle(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	// 2.4 / 3.2：两个不同的 (revision-full, template-hash) 组合映射到同一个 release 短哈希时
 	// 不建 Pod，直接置 Failed。检查放在容量计算之前，否则会先建一堆 Pod 再发现冲突。
@@ -60,23 +60,23 @@ func (r *Reconciler) runIdle(
 		return ReconcileResult{}, err
 	}
 	if collided {
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRevisionCollision,
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonRevisionCollision,
 			"release 短哈希撞车：同一个 release 上出现两个不同的 (revision-full, template-hash) 组合，需人工处理")
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
-			modelrolloutv1alpha1.ReasonRevisionCollision)
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed,
+			modelcanaryv1alpha1.ReasonRevisionCollision)
 	}
 
 	event := r.idleEvent(cr)
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseIdle, event)
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhaseIdle, event)
 	if err != nil {
 		return ReconcileResult{}, err
 	}
 
 	switch next {
-	case modelrolloutv1alpha1.PhaseIdle:
+	case modelcanaryv1alpha1.PhaseIdle:
 		// 只改 retry 且指纹等于 stable：配置本来就是好的，重试没什么可做（3.2）。
 		// 清计数（retry 是该状态唯一的恢复通道）后按稳态跑。
-		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.RetryCount = 0
 			st.RebuildAttempts = nil
 			st.LastFailedFingerprint = ""
@@ -85,13 +85,13 @@ func (r *Reconciler) runIdle(
 		}
 		return r.runSteadyState(ctx, cr)
 
-	case modelrolloutv1alpha1.PhasePreflight:
+	case modelcanaryv1alpha1.PhasePreflight:
 		if err := r.enterPreflight(ctx, cr); err != nil {
 			return ReconcileResult{}, err
 		}
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhasePreflight, "")
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhasePreflight, "")
 
-	case modelrolloutv1alpha1.PhaseRollingBack:
+	case modelcanaryv1alpha1.PhaseRollingBack:
 		// 人工回滚：revision 与 template 都改回 stable（4.6）。
 		return r.enterManualRollback(ctx, cr)
 
@@ -102,7 +102,7 @@ func (r *Reconciler) runIdle(
 
 // idleEvent 按 4.1/3.2 的判定顺序产出迁移事件。判定顺序是死的，不能换：
 // 先看要不要发布，再看要不要扩缩容；先看 retry 变没变，再看指纹。
-func (r *Reconciler) idleEvent(cr *modelrolloutv1alpha1.ModelRollout) Event {
+func (r *Reconciler) idleEvent(cr *modelcanaryv1alpha1.ModelCanary) Event {
 	retryChanged := r.retryChangedSinceObserved(cr)
 	specChanged := r.specChangedSinceObserved(cr)
 	firstDeploy := cr.Status.StableRevision == ""
@@ -132,7 +132,7 @@ func (r *Reconciler) idleEvent(cr *modelrolloutv1alpha1.ModelRollout) Event {
 // detectRevisionCollision 检查 release 短哈希撞车（详细设计 2.4、3.2）。
 func (r *Reconciler) detectRevisionCollision(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (bool, error) {
 	pods, err := r.listPods(ctx, cr)
 	if err != nil {
@@ -142,9 +142,9 @@ func (r *Reconciler) detectRevisionCollision(
 	seen := make(map[string]string, len(pods.Items))
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		release := p.Labels[modelrolloutv1alpha1.LabelRelease]
-		digest := p.Annotations[modelrolloutv1alpha1.AnnotationRevisionFull]
-		templateHash := p.Annotations[modelrolloutv1alpha1.AnnotationTemplateHash]
+		release := p.Labels[modelcanaryv1alpha1.LabelRelease]
+		digest := p.Annotations[modelcanaryv1alpha1.AnnotationRevisionFull]
+		templateHash := p.Annotations[modelcanaryv1alpha1.AnnotationTemplateHash]
 		if release == "" || digest == "" || templateHash == "" {
 			continue
 		}
@@ -164,7 +164,7 @@ func (r *Reconciler) detectRevisionCollision(
 			raw = cr.Status.ActiveTemplate
 		}
 	}
-	tmpl, err := modelrolloutv1alpha1.PodTemplateSpecOf(raw)
+	tmpl, err := modelcanaryv1alpha1.PodTemplateSpecOf(raw)
 	if err != nil || tmpl == nil {
 		return false, nil
 	}
@@ -172,7 +172,7 @@ func (r *Reconciler) detectRevisionCollision(
 	if err != nil {
 		return false, nil
 	}
-	candidate := tmpl.Labels[modelrolloutv1alpha1.LabelRelease]
+	candidate := tmpl.Labels[modelcanaryv1alpha1.LabelRelease]
 	if candidate == "" {
 		candidate = pod.Release(revision, templateHash)
 	}
@@ -197,7 +197,7 @@ func (r *Reconciler) detectRevisionCollision(
 //   - CapacityAvailable / ServiceReady 置 Unknown（12.4：上一次的结论对新版本没有意义）。
 func (r *Reconciler) enterPreflight(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) error {
 	now := r.now()
 
@@ -209,7 +209,7 @@ func (r *Reconciler) enterPreflight(
 	if err != nil {
 		return err
 	}
-	raw, err := modelrolloutv1alpha1.RawPodTemplateSpec(tmpl)
+	raw, err := modelcanaryv1alpha1.RawPodTemplateSpec(tmpl)
 	if err != nil {
 		return fmt.Errorf("controller: 序列化 spec.template: %w", err)
 	}
@@ -231,7 +231,7 @@ func (r *Reconciler) enterPreflight(
 		return err
 	}
 
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		if interruptStartedAt != nil {
 			st.InterruptWindowSeconds += int64(now.Sub(interruptStartedAt.Time) / time.Second)
 		}
@@ -243,7 +243,7 @@ func (r *Reconciler) enterPreflight(
 			st.InterruptStartedAt = &mt
 		}
 
-		st.AnalysisState = &modelrolloutv1alpha1.AnalysisState{}
+		st.AnalysisState = &modelcanaryv1alpha1.AnalysisState{}
 		mt := metav1.NewTime(now)
 		st.RolloutStartedAt = &mt
 		st.RolloutID = rolloutID
@@ -259,10 +259,10 @@ func (r *Reconciler) enterPreflight(
 		st.RetryCount = 0
 		st.RebuildAttempts = nil
 
-		upsertCondition(st, modelrolloutv1alpha1.ConditionCapacityAvailable,
-			modelrolloutv1alpha1.ConditionUnknown, "", "新版本开始预检", cr.Generation, now)
-		upsertCondition(st, modelrolloutv1alpha1.ConditionServiceReady,
-			modelrolloutv1alpha1.ConditionUnknown, "", "新版本开始预检", cr.Generation, now)
+		upsertCondition(st, modelcanaryv1alpha1.ConditionCapacityAvailable,
+			modelcanaryv1alpha1.ConditionUnknown, "", "新版本开始预检", cr.Generation, now)
+		upsertCondition(st, modelcanaryv1alpha1.ConditionServiceReady,
+			modelcanaryv1alpha1.ConditionUnknown, "", "新版本开始预检", cr.Generation, now)
 	})
 }
 
@@ -274,17 +274,17 @@ func (r *Reconciler) enterPreflight(
 //     否则直接 Failed（首发没得退；fail 策略一缩就断流）。
 func (r *Reconciler) runPreflight(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	collided, err := r.detectRevisionCollision(ctx, cr)
 	if err != nil {
 		return ReconcileResult{}, err
 	}
 	if collided {
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRevisionCollision,
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonRevisionCollision,
 			"release 短哈希撞车，停止本次发布")
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
-			modelrolloutv1alpha1.ReasonRevisionCollision)
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed,
+			modelcanaryv1alpha1.ReasonRevisionCollision)
 	}
 
 	rev, _, err := r.activeRevisionOf(cr)
@@ -309,7 +309,7 @@ func (r *Reconciler) runPreflight(
 		if err := r.setCapacityCondition(ctx, cr, true, "", ""); err != nil {
 			return ReconcileResult{}, err
 		}
-		next, err := r.SM.Next(modelrolloutv1alpha1.PhasePreflight,
+		next, err := r.SM.Next(modelcanaryv1alpha1.PhasePreflight,
 			CapacityEvent{Sufficient: true})
 		if err != nil {
 			return ReconcileResult{}, err
@@ -319,27 +319,27 @@ func (r *Reconciler) runPreflight(
 
 	// ---- 容量不够 ----
 	// 全部节点缺标签时 reason 用 NodeCapacityUnknown：它要补标签，CapacityInsufficient 要加卡（5.1）。
-	reason := modelrolloutv1alpha1.ReasonCapacityInsufficient
+	reason := modelcanaryv1alpha1.ReasonCapacityInsufficient
 	message := fmt.Sprintf("容量不足：还差 %d 字节（pending=%d，声明值=%d）",
 		plan.ShortageBytes, pending, cr.Spec.ModelMemoryBytes)
 	if plan.MissingCapacityLabel && !anyNodeUsable(nodes) {
-		reason = modelrolloutv1alpha1.ReasonNodeCapacityUnknown
-		message = "所有节点都缺 model-rollout/gpu-memory-bytes 标签或标签值非法"
+		reason = modelcanaryv1alpha1.ReasonNodeCapacityUnknown
+		message = "所有节点都缺 model-canary/gpu-memory-bytes 标签或标签值非法"
 	}
 
 	if err := r.setCapacityCondition(ctx, cr, false, reason, message); err != nil {
 		return ReconcileResult{}, err
 	}
-	if reason == modelrolloutv1alpha1.ReasonNodeCapacityUnknown {
+	if reason == modelcanaryv1alpha1.ReasonNodeCapacityUnknown {
 		// 全部节点缺标签还要置 Degraded：否则看起来和真的没容量一样（5.1 末段）。
-		if err := r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonNodeCapacityUnknown, message); err != nil {
+		if err := r.setDegraded(ctx, cr, modelcanaryv1alpha1.ReasonNodeCapacityUnknown, message); err != nil {
 			return ReconcileResult{}, err
 		}
 	}
 	_ = r.Events.EmitWarning(cr, reason, message)
 
 	scaleInFirst := false
-	if cr.Spec.CapacityPolicy == modelrolloutv1alpha1.CapacityPolicyScaleInFirst &&
+	if cr.Spec.CapacityPolicy == modelcanaryv1alpha1.CapacityPolicyScaleInFirst &&
 		cr.Status.StableRevision != "" {
 		// 4.4：缩之前先用 release 模式确认「全部让出之后装得下」。
 		// 新版本需求超过节点容量时，缩到 0 也放不下，那时服务已经没了。
@@ -354,12 +354,12 @@ func (r *Reconciler) runPreflight(
 		}
 		scaleInFirst = released.Sufficient
 		if !scaleInFirst {
-			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+			_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonCapacityInsufficient,
 				"即使把旧版本全部让出也装不下新版本，不做先缩后扩")
 		}
 	}
 
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhasePreflight, CapacityEvent{
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhasePreflight, CapacityEvent{
 		Sufficient:   false,
 		FirstDeploy:  cr.Status.StableRevision == "",
 		ScaleInFirst: scaleInFirst,
@@ -378,12 +378,12 @@ func (r *Reconciler) runPreflight(
 // 终点是 selector 切回并等过传播延迟；这里只负责记起点。
 func (r *Reconciler) runScaleIn(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	stable := cr.Status.StableRelease
 	if stable == "" || stable == cr.Status.ActiveRelease {
 		// 没有旧版本可缩（status 被改坏），直接进 ScaleOut。
-		next, err := r.SM.Next(modelrolloutv1alpha1.PhaseScaleIn, ScaleInDoneEvent{})
+		next, err := r.SM.Next(modelcanaryv1alpha1.PhaseScaleIn, ScaleInDoneEvent{})
 		if err != nil {
 			return ReconcileResult{}, err
 		}
@@ -406,14 +406,14 @@ func (r *Reconciler) runScaleIn(
 	// 旧副本已经全部消失：服务在这个时刻完全中断，记中断起点（4.4）。
 	if cr.Status.InterruptStartedAt == nil {
 		now := metav1.NewTime(r.now())
-		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.InterruptStartedAt = &now
 		}); err != nil {
 			return ReconcileResult{}, err
 		}
 	}
 
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseScaleIn, ScaleInDoneEvent{})
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhaseScaleIn, ScaleInDoneEvent{})
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -427,7 +427,7 @@ func (r *Reconciler) runScaleIn(
 // 它是「建 N 个 Pod」和「扩容」的同一个动作：都先过容量预检，不绕过（详细设计 4.2）。
 func (r *Reconciler) runScaleOut(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	rev, tmpl, err := r.activeRevisionOf(cr)
 	if err != nil {
@@ -459,18 +459,18 @@ func (r *Reconciler) runScaleOut(
 		return ReconcileResult{}, err
 	}
 	if !plan.Sufficient {
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonCapacityInsufficient,
 			fmt.Sprintf("ScaleOut 前容量不足：还差 %d 字节", plan.ShortageBytes))
-		_ = r.setCapacityCondition(ctx, cr, false, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+		_ = r.setCapacityCondition(ctx, cr, false, modelcanaryv1alpha1.ReasonCapacityInsufficient,
 			"ScaleOut 前容量不足")
-		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseScaleOut, CapacityEvent{
+		next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseScaleOut, CapacityEvent{
 			Sufficient:  false,
 			FirstDeploy: cr.Status.StableRevision == "",
 		})
 		if nerr != nil {
 			return ReconcileResult{}, nerr
 		}
-		return r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonCapacityInsufficient)
+		return r.transition(ctx, cr, next, modelcanaryv1alpha1.ReasonCapacityInsufficient)
 	}
 	if err := r.setCapacityCondition(ctx, cr, true, "", ""); err != nil {
 		return ReconcileResult{}, err
@@ -500,7 +500,7 @@ func (r *Reconciler) runScaleOut(
 
 	pods := r.livePodsOfRelease(ctx, cr, rev.Release)
 	if allReady(pods, replicas) {
-		next, err := r.SM.Next(modelrolloutv1alpha1.PhaseScaleOut, AllReadyEvent{
+		next, err := r.SM.Next(modelcanaryv1alpha1.PhaseScaleOut, AllReadyEvent{
 			FirstDeploy: cr.Status.StableRevision == "",
 		})
 		if err != nil {
@@ -525,8 +525,8 @@ func (r *Reconciler) runScaleOut(
 // 补不上（容量不够）就静默跳过：当前阶段不该因为补副本失败而中断，下一轮再试。
 func (r *Reconciler) topUpInFlightReplicas(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
 	tmpl *corev1.PodTemplateSpec,
 ) error {
 	want := replicasOf(cr)
@@ -556,7 +556,7 @@ func (r *Reconciler) topUpInFlightReplicas(
 // warmupCount。只看已发够数的话，同一轮补出来的新 Pod 会被判成已完成，带着没预热的副本去切流。
 func (r *Reconciler) runWarming(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	rev, tmpl, err := r.activeRevisionOf(cr)
 	if err != nil {
@@ -575,7 +575,7 @@ func (r *Reconciler) runWarming(
 
 	prompts := cr.Spec.WarmupPrompts
 	if len(prompts) == 0 {
-		prompts = modelrolloutv1alpha1.DefaultWarmupPrompts
+		prompts = modelcanaryv1alpha1.DefaultWarmupPrompts
 	}
 
 	sentBefore := warmupSentTotal(cr.Status.WarmupSent)
@@ -584,7 +584,7 @@ func (r *Reconciler) runWarming(
 		// 5.2 的请求失败不是错误，只有配置错误（warmupCount>0 但 prompts 为空）会到这。
 		return ReconcileResult{}, err
 	}
-	if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		st.WarmupSent = state
 	}); err != nil {
 		return ReconcileResult{}, err
@@ -596,15 +596,15 @@ func (r *Reconciler) runWarming(
 
 	// 12.2：失败位置数 ≥ max(1, ceil(位置数/2)) 判预热失败。
 	if bad := warmupFailedPositions(pods, state); bad >= warmupFailureThreshold(len(pods)) {
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonWarmupFailed,
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonWarmupFailed,
 			fmt.Sprintf("预热失败：%d/%d 个位置连续 3 条请求失败", bad, len(pods)))
-		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseWarming, WarmupFailedEvent{
+		next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseWarming, WarmupFailedEvent{
 			FirstDeploy: cr.Status.StableRevision == "",
 		})
 		if nerr != nil {
 			return ReconcileResult{}, nerr
 		}
-		return r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonWarmupFailed)
+		return r.transition(ctx, cr, next, modelcanaryv1alpha1.ReasonWarmupFailed)
 	}
 
 	if !warmupComplete(pods, state, cr.Spec.WarmupCountOrDefault()) {
@@ -629,14 +629,14 @@ func (r *Reconciler) runWarming(
 		if err := r.promote(ctx, cr); err != nil {
 			return ReconcileResult{}, err
 		}
-		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseWarming, WarmupDoneEvent{FirstDeploy: true})
+		next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseWarming, WarmupDoneEvent{FirstDeploy: true})
 		if nerr != nil {
 			return ReconcileResult{}, nerr
 		}
 		return r.transition(ctx, cr, next, "")
 	}
 
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseWarming, WarmupDoneEvent{FirstDeploy: false})
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhaseWarming, WarmupDoneEvent{FirstDeploy: false})
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -649,7 +649,7 @@ func (r *Reconciler) runWarming(
 // 再把旧 release 缩到 rollbackReplicas（4.3）。
 func (r *Reconciler) runTrafficShift(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	rev, _, err := r.activeRevisionOf(cr)
 	if err != nil {
@@ -677,12 +677,12 @@ func (r *Reconciler) runTrafficShift(
 	tm := r.trafficFor(cr)
 	if err := tm.AssertEndpoints(ctx, cr, rev.Release, ready); err != nil {
 		if _, ok := errors.AsType[*traffic.EndpointAssertionError](err); ok {
-			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonPropagationTimeout, err.Error())
-			next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseTrafficShift, PropagationFailedEvent{})
+			_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonPropagationTimeout, err.Error())
+			next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseTrafficShift, PropagationFailedEvent{})
 			if nerr != nil {
 				return ReconcileResult{}, nerr
 			}
-			return r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonPropagationTimeout)
+			return r.transition(ctx, cr, next, modelcanaryv1alpha1.ReasonPropagationTimeout)
 		}
 		return ReconcileResult{}, err
 	}
@@ -700,7 +700,7 @@ func (r *Reconciler) runTrafficShift(
 		}
 	}
 
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseTrafficShift, PropagationDoneEvent{})
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhaseTrafficShift, PropagationDoneEvent{})
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -719,7 +719,7 @@ func (r *Reconciler) runTrafficShift(
 //   - Collected=true：validSamples 加一；达标清零 overLimitStreak，不达标加一。
 func (r *Reconciler) runAnalysis(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	rev, tmpl, err := r.activeRevisionOf(cr)
 	if err != nil {
@@ -755,7 +755,7 @@ func (r *Reconciler) runAnalysis(
 	// 采样端点按 CR 传参（servicePort + analysis.endpoint），不注入单例。
 	sample := r.Analyzer.SampleWithTarget(ctx, sampling, analyzeTarget(cr), rules)
 
-	state := &modelrolloutv1alpha1.AnalysisState{}
+	state := &modelcanaryv1alpha1.AnalysisState{}
 	if cr.Status.AnalysisState != nil {
 		*state = *cr.Status.AnalysisState
 	}
@@ -784,10 +784,10 @@ func (r *Reconciler) runAnalysis(
 
 	threshold := cr.Spec.Analysis.FailureThreshold
 	if threshold <= 0 {
-		threshold = modelrolloutv1alpha1.DefaultAnalysisFailureThreshold
+		threshold = modelcanaryv1alpha1.DefaultAnalysisFailureThreshold
 	}
 
-	if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		st.AnalysisState = state
 	}); err != nil {
 		return ReconcileResult{}, err
@@ -797,15 +797,15 @@ func (r *Reconciler) runAnalysis(
 
 	// 5.3：连续 failureThreshold 个点不达标 → 回滚（或保留现场）。
 	if state.OverLimitStreak >= threshold {
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisFailed,
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonAnalysisFailed,
 			analysisFailureMessage(state, rules, threshold))
-		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
+		next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseAnalysis, AnalysisFailedEvent{
 			AutoRollback: cr.Spec.AutoRollback,
 		})
 		if nerr != nil {
 			return ReconcileResult{}, nerr
 		}
-		return r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonAnalysisFailed)
+		return r.transition(ctx, cr, next, modelcanaryv1alpha1.ReasonAnalysisFailed)
 	}
 
 	// 5.3：观察期按时间到期，不按点数凑满。
@@ -835,8 +835,8 @@ const lastVerdictInconclusive = "inconclusive"
 // finishAnalysisPass 是「分析通过」的收尾：缩旧到 0、落 stable*、转 Promoted（4.3）。
 func (r *Reconciler) finishAnalysisPass(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
 ) (ReconcileResult, error) {
 	// 先记下旧 release：promote 会把 stableRelease 改成新版本。
 	oldStable := cr.Status.StableRelease
@@ -848,7 +848,7 @@ func (r *Reconciler) finishAnalysisPass(
 			return ReconcileResult{}, err
 		}
 	}
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseAnalysis, AnalysisPassedEvent{})
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhaseAnalysis, AnalysisPassedEvent{})
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -863,17 +863,17 @@ func (r *Reconciler) finishAnalysisPass(
 // 所以必须留痕：写 analysisState.lastVerdict=inconclusive、发 Warning、并提示人工回滚。
 func (r *Reconciler) finishAnalysisInconclusive(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
 	samples int32,
 ) (ReconcileResult, error) {
-	_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAnalysisInconclusive,
+	_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonAnalysisInconclusive,
 		fmt.Sprintf("观察期结束但只有 %d 个有效采样点（下限 %d），证据不足，无法判定性能是否回退。"+
 			"按放行处理并保留现场：请确认服务与指标端点后人工复核；确认有问题请手动回滚", samples, minValidSamples))
 
-	if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		if st.AnalysisState == nil {
-			st.AnalysisState = &modelrolloutv1alpha1.AnalysisState{}
+			st.AnalysisState = &modelcanaryv1alpha1.AnalysisState{}
 		}
 		st.AnalysisState.LastVerdict = lastVerdictInconclusive
 	}); err != nil {
@@ -886,13 +886,13 @@ func (r *Reconciler) finishAnalysisInconclusive(
 // state 为 nil 表示本轮不动 analysisState；非 nil 时把它写回去（新 Pod 场景要把基线记下来）。
 func (r *Reconciler) analysisRequeue(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
-	state *modelrolloutv1alpha1.AnalysisState,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
+	state *modelcanaryv1alpha1.AnalysisState,
 	progressed bool,
 ) (ReconcileResult, error) {
 	if state != nil {
-		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.AnalysisState = state
 		}); err != nil {
 			return ReconcileResult{}, err
@@ -914,10 +914,10 @@ func (r *Reconciler) analysisRequeue(
 }
 
 // analysisExpired 判断观察期是否已到期（从进 Analysis 起算，12.7 的 phaseStartedAt）。
-func (r *Reconciler) analysisExpired(cr *modelrolloutv1alpha1.ModelRollout) bool {
+func (r *Reconciler) analysisExpired(cr *modelcanaryv1alpha1.ModelCanary) bool {
 	duration := cr.Spec.Analysis.Duration
 	if duration <= 0 {
-		duration = modelrolloutv1alpha1.DefaultAnalysisDurationSeconds
+		duration = modelcanaryv1alpha1.DefaultAnalysisDurationSeconds
 	}
 	startedAt := firstMetaTime(cr.Status.PhaseStartedAt, cr.Status.LastReconcileAt)
 	if startedAt == nil {
@@ -936,7 +936,7 @@ const analysisMetricsUnavailable = "metrics"
 // 这里的坑是「阈值」有两个：metricRule.threshold（毫秒）和 analysis.failureThreshold
 // （连续几个点回滚）。两者都叫 threshold，混用会写出「实测 4875，阈值 3」这种
 // 自相矛盾的告警 —— 实跑时打出来的就是这句。
-func analysisFailureMessage(state *modelrolloutv1alpha1.AnalysisState, rules []modelrolloutv1alpha1.MetricRule, streakThreshold int32) string {
+func analysisFailureMessage(state *modelcanaryv1alpha1.AnalysisState, rules []modelcanaryv1alpha1.MetricRule, streakThreshold int32) string {
 	head := fmt.Sprintf("观察期连续 %d 个点不达标（连续 %d 个点即回滚）", state.OverLimitStreak, streakThreshold)
 	if state.LastMetric == analysisMetricsUnavailable {
 		return head + "：期间指标一直采不到数据"
@@ -946,7 +946,7 @@ func analysisFailureMessage(state *modelrolloutv1alpha1.AnalysisState, rules []m
 }
 
 // metricThresholdOf 按指标名取规则里的阈值；规则里没有这个名字时返回 0。
-func metricThresholdOf(rules []modelrolloutv1alpha1.MetricRule, name string) int64 {
+func metricThresholdOf(rules []modelcanaryv1alpha1.MetricRule, name string) int64 {
 	for i := range rules {
 		if rules[i].Name == name {
 			return rules[i].Threshold
@@ -961,26 +961,26 @@ func metricThresholdOf(rules []modelrolloutv1alpha1.MetricRule, name string) int
 // 判据是旧 Pod 的状态，不是 spec 是什么；三支顺序不能交换。
 func (r *Reconciler) runRollingBack(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	stableRev, stableTmpl, err := r.stableRevisionOf(cr)
 	if err != nil {
 		// 没有 stableTemplate 或哈希对不上：不能重建，直接置 Failed（4.7、12.3）。
-		reason := modelrolloutv1alpha1.ReasonNoAvailableReplica
+		reason := modelcanaryv1alpha1.ReasonNoAvailableReplica
 		if errors.Is(err, errStableTemplateHashMismatch) {
-			reason = modelrolloutv1alpha1.ReasonSpecConflict
+			reason = modelcanaryv1alpha1.ReasonSpecConflict
 		}
 		_ = r.Events.EmitWarning(cr, reason, err.Error())
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed, reason)
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed, reason)
 	}
 
 	// 回滚用的是 stableRuntime 里的凭据，不是当前 spec 的。如果那个 Secret 在发布期间
 	// 被改过或删了，继续回滚就会拿一套和当初不同的凭据去发布，而且没有任何迹象。
 	// 这里比对哈希，对不上就明确失败，让人先把凭据恢复回来（详细设计 4.2 的「可重现」）。
 	if err := r.verifyStableCredential(ctx, cr); err != nil {
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonAuthSecretChanged, err.Error())
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
-			modelrolloutv1alpha1.ReasonAuthSecretChanged)
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonAuthSecretChanged, err.Error())
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed,
+			modelcanaryv1alpha1.ReasonAuthSecretChanged)
 	}
 
 	replicas := replicasOf(cr)
@@ -1015,14 +1015,14 @@ func (r *Reconciler) runRollingBack(
 			return ReconcileResult{}, perr
 		}
 		if !plan.Sufficient {
-			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+			_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonCapacityInsufficient,
 				"旧版本单独装不下，不做重建，canary 继续服务")
 			_ = r.setCapacityCondition(ctx, cr, false,
-				modelrolloutv1alpha1.ReasonCapacityInsufficient, "回滚重建前容量不足")
-			return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
-				modelrolloutv1alpha1.ReasonCapacityInsufficient)
+				modelcanaryv1alpha1.ReasonCapacityInsufficient, "回滚重建前容量不足")
+			return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed,
+				modelcanaryv1alpha1.ReasonCapacityInsufficient)
 		}
-		next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseRollingBack, RollbackOldGoneEvent{})
+		next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseRollingBack, RollbackOldGoneEvent{})
 		if nerr != nil {
 			return ReconcileResult{}, nerr
 		}
@@ -1041,11 +1041,11 @@ func (r *Reconciler) runRollingBack(
 			if handled || rerr != nil {
 				return res, rerr
 			}
-			next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseRollingBack, RollbackWaitingEvent{})
+			next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseRollingBack, RollbackWaitingEvent{})
 			if nerr != nil {
 				return ReconcileResult{}, nerr
 			}
-			if next == modelrolloutv1alpha1.PhaseRollingBack {
+			if next == modelcanaryv1alpha1.PhaseRollingBack {
 				return ReconcileResult{
 					Requeue:      true,
 					AfterSeconds: mergeRequeue(probeRetrySeconds, steadyIntervalSeconds),
@@ -1086,11 +1086,11 @@ func (r *Reconciler) runRollingBack(
 		return ReconcileResult{}, err
 	}
 
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseRollingBack, RollbackOldReadyEvent{})
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhaseRollingBack, RollbackOldReadyEvent{})
 	if err != nil {
 		return ReconcileResult{}, err
 	}
-	if next == modelrolloutv1alpha1.PhaseRollingBack {
+	if next == modelcanaryv1alpha1.PhaseRollingBack {
 		return ReconcileResult{Requeue: true, AfterSeconds: probeRetrySeconds}, nil
 	}
 	return r.transition(ctx, cr, next, "")
@@ -1101,16 +1101,16 @@ func (r *Reconciler) runRollingBack(
 // runRebuilding 先缩掉 canary 等它消失，再按 stableTemplate 重建旧版本，探测通过后切回。
 func (r *Reconciler) runRebuilding(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, error) {
 	stableRev, stableTmpl, err := r.stableRevisionOf(cr)
 	if err != nil {
-		reason := modelrolloutv1alpha1.ReasonNoAvailableReplica
+		reason := modelcanaryv1alpha1.ReasonNoAvailableReplica
 		if errors.Is(err, errStableTemplateHashMismatch) {
-			reason = modelrolloutv1alpha1.ReasonSpecConflict
+			reason = modelcanaryv1alpha1.ReasonSpecConflict
 		}
 		_ = r.Events.EmitWarning(cr, reason, err.Error())
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed, reason)
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed, reason)
 	}
 
 	replicas := replicasOf(cr)
@@ -1146,12 +1146,12 @@ func (r *Reconciler) runRebuilding(
 		return ReconcileResult{}, perr
 	}
 	if !plan.Sufficient {
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonCapacityInsufficient,
 			"重建前容量不足，置 Failed")
 		_ = r.setCapacityCondition(ctx, cr, false,
-			modelrolloutv1alpha1.ReasonCapacityInsufficient, "重建前容量不足")
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
-			modelrolloutv1alpha1.ReasonCapacityInsufficient)
+			modelcanaryv1alpha1.ReasonCapacityInsufficient, "重建前容量不足")
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed,
+			modelcanaryv1alpha1.ReasonCapacityInsufficient)
 	}
 	if err := r.setCapacityCondition(ctx, cr, true, "", ""); err != nil {
 		return ReconcileResult{}, err
@@ -1192,7 +1192,7 @@ func (r *Reconciler) runRebuilding(
 		return ReconcileResult{}, err
 	}
 
-	next, err := r.SM.Next(modelrolloutv1alpha1.PhaseRebuilding, RebuildDoneEvent{})
+	next, err := r.SM.Next(modelcanaryv1alpha1.PhaseRebuilding, RebuildDoneEvent{})
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -1208,8 +1208,8 @@ func (r *Reconciler) runRebuilding(
 // 而明文一旦写进 status 就是凭据泄漏（etcd、kubectl get -o yaml、备份全都会带上）。
 func (r *Reconciler) runtimeSnapshotOf(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-) (*modelrolloutv1alpha1.RuntimeSnapshot, error) {
+	cr *modelcanaryv1alpha1.ModelCanary,
+) (*modelcanaryv1alpha1.RuntimeSnapshot, error) {
 	snap := cr.Spec.SnapshotOf()
 	if snap.AuthSecretRef == "" {
 		return snap, nil
@@ -1220,7 +1220,7 @@ func (r *Reconciler) runtimeSnapshotOf(
 	if err := r.Get(ctx, key, &secret); err != nil {
 		return nil, fmt.Errorf("controller: 读取 spec.runtime.authSecretRef=%q: %w", snap.AuthSecretRef, err)
 	}
-	sum := sha256.Sum256(secret.Data[modelrolloutv1alpha1.AuthTokenKey])
+	sum := sha256.Sum256(secret.Data[modelcanaryv1alpha1.AuthTokenKey])
 	snap.AuthSecretHash = hex.EncodeToString(sum[:])
 	return snap, nil
 }
@@ -1231,7 +1231,7 @@ func (r *Reconciler) runtimeSnapshotOf(
 // 不能因为缺少快照就把已有的回滚路径全部拒掉。
 func (r *Reconciler) verifyStableCredential(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) error {
 	snap := cr.Status.StableRuntime
 	if snap == nil || snap.AuthSecretRef == "" || snap.AuthSecretHash == "" {
@@ -1244,7 +1244,7 @@ func (r *Reconciler) verifyStableCredential(
 		return fmt.Errorf("回滚要用的 Secret %q 已不可读（%v）。回滚会用这套凭据发布，凭据不可用时不继续；请恢复 Secret %q 后重试",
 			snap.AuthSecretRef, err, snap.AuthSecretRef)
 	}
-	sum := sha256.Sum256(secret.Data[modelrolloutv1alpha1.AuthTokenKey])
+	sum := sha256.Sum256(secret.Data[modelcanaryv1alpha1.AuthTokenKey])
 	if hex.EncodeToString(sum[:]) != snap.AuthSecretHash {
 		return fmt.Errorf("回滚要用的 Secret %q 内容已经变了（与发布时的哈希不一致）。继续回滚会用一套和当初不同的凭据，而这不该被静默容忍；请把 Secret 恢复成发布时的内容，或确认无误后手动回滚到别的版本",
 			snap.AuthSecretRef)
@@ -1256,13 +1256,13 @@ func (r *Reconciler) verifyStableCredential(
 // stableTemplateHash，并清掉只属于「上一次失败」的字段（详细设计 4.2、4.3、12.7）。
 func (r *Reconciler) promote(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) error {
 	rev, tmpl, err := r.activeRevisionOf(cr)
 	if err != nil {
 		return err
 	}
-	raw, err := modelrolloutv1alpha1.RawPodTemplateSpec(tmpl)
+	raw, err := modelcanaryv1alpha1.RawPodTemplateSpec(tmpl)
 	if err != nil {
 		return fmt.Errorf("controller: 序列化 activeTemplate: %w", err)
 	}
@@ -1275,7 +1275,7 @@ func (r *Reconciler) promote(
 		fingerprint = ""
 	}
 
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		st.StableRevision = rev.Digest
 		st.StableRelease = rev.Release
 		st.StableTemplate = raw
@@ -1299,8 +1299,8 @@ func (r *Reconciler) promote(
 		st.RebuildAttempts = nil
 
 		// 4.2：首部署不经过 TrafficShift，ServiceReady 必须在 promote 这一轮写出来。
-		upsertCondition(st, modelrolloutv1alpha1.ConditionServiceReady,
-			modelrolloutv1alpha1.ConditionTrue, "", "本次发布已转正", cr.Generation, now)
+		upsertCondition(st, modelcanaryv1alpha1.ConditionServiceReady,
+			modelcanaryv1alpha1.ConditionTrue, "", "本次发布已转正", cr.Generation, now)
 	})
 }
 
@@ -1309,7 +1309,7 @@ func (r *Reconciler) promote(
 // 从而走「必须写新时间戳」的分支 —— 建 Service 本身就是一次写，这个结论是对的。
 func (r *Reconciler) serviceSelectorNow(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) map[string]string {
 	var svc corev1.Service
 	err := r.Get(ctx, types.NamespacedName{Namespace: cr.Namespace, Name: cr.Name}, &svc)
@@ -1328,7 +1328,7 @@ func (r *Reconciler) serviceSelectorNow(
 // 传播延迟会被判成早就等够了——那等于绕过 4.5 要求的那段等待。
 func (r *Reconciler) switchSelector(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 ) error {
 	target := traffic.SelectorFor(cr.Name, release)
@@ -1354,10 +1354,10 @@ func (r *Reconciler) switchSelector(
 	tm := r.trafficFor(cr)
 	if _, err := tm.SwitchTo(ctx, cr, release); err != nil {
 		if errors.Is(err, traffic.ErrServiceConflict) {
-			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonServiceConflict,
+			_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonServiceConflict,
 				"同名 Service 不归本 CR 管，拒绝接管")
-			_, terr := r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
-				modelrolloutv1alpha1.ReasonServiceConflict)
+			_, terr := r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed,
+				modelcanaryv1alpha1.ReasonServiceConflict)
 			if terr != nil {
 				return terr
 			}
@@ -1373,7 +1373,7 @@ func (r *Reconciler) switchSelector(
 	}
 	now := r.now()
 	st := metav1.NewTime(now)
-	if err := r.patchStatus(ctx, cr, func(status *modelrolloutv1alpha1.ModelRolloutStatus) {
+	if err := r.patchStatus(ctx, cr, func(status *modelcanaryv1alpha1.ModelCanaryStatus) {
 		// 自愈/回滚改的 selector 也要同步写，否则下一轮会拿旧基准改回去（4.1 末段）。
 		status.ServiceSelector = target
 		status.SelectorSwitchedAt = &st
@@ -1391,17 +1391,17 @@ func (r *Reconciler) switchSelector(
 // 这种冲突重试一万次也一样，不能接管。
 func (r *Reconciler) ensureService(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 ) error {
 	tm := r.trafficFor(cr)
 	selector, err := tm.EnsureService(ctx, cr, release)
 	if err != nil {
 		if errors.Is(err, traffic.ErrServiceConflict) {
-			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonServiceConflict,
+			_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonServiceConflict,
 				"同名 Service 已存在且 ownerReference 不是本 CR，拒绝接管")
-			_, terr := r.transition(ctx, cr, modelrolloutv1alpha1.PhaseFailed,
-				modelrolloutv1alpha1.ReasonServiceConflict)
+			_, terr := r.transition(ctx, cr, modelcanaryv1alpha1.PhaseFailed,
+				modelcanaryv1alpha1.ReasonServiceConflict)
 			if terr != nil {
 				return terr
 			}
@@ -1411,7 +1411,7 @@ func (r *Reconciler) ensureService(
 	}
 
 	if !maps.Equal(cr.Status.ServiceSelector, selector) {
-		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.ServiceSelector = selector
 		}); err != nil {
 			return err
@@ -1421,7 +1421,7 @@ func (r *Reconciler) ensureService(
 }
 
 // trafficFor 按 CR 复制一份 traffic.Manager（Namespace / Now 每个 CR 都要单独设）。
-func (r *Reconciler) trafficFor(cr *modelrolloutv1alpha1.ModelRollout) *traffic.Manager {
+func (r *Reconciler) trafficFor(cr *modelcanaryv1alpha1.ModelCanary) *traffic.Manager {
 	base := r.Traffic
 	if base == nil {
 		base = &traffic.Manager{Client: r.Client}
@@ -1438,7 +1438,7 @@ func (r *Reconciler) trafficFor(cr *modelrolloutv1alpha1.ModelRollout) *traffic.
 // 它不删已经不存在的位置，清理放在每轮末尾统一做（12.2）。
 func (r *Reconciler) probeRelease(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 ) error {
 	pods := r.livePodsOfRelease(ctx, cr, release)
@@ -1453,7 +1453,7 @@ func (r *Reconciler) probeRelease(
 
 	if result.States != nil {
 		states := result.States
-		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.ProbeState = states
 		}); err != nil {
 			return err
@@ -1501,10 +1501,10 @@ func (r *Reconciler) probeRelease(
 // handlePodFailure 实现 5.4 的失败检测，判出来就交给状态机（首发 Failed、换版本 RollingBack）。
 func (r *Reconciler) handlePodFailure(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (bool, ReconcileResult, error) {
 	phase := cr.Status.Phase
-	if phase != modelrolloutv1alpha1.PhaseScaleOut && phase != modelrolloutv1alpha1.PhaseWarming {
+	if phase != modelcanaryv1alpha1.PhaseScaleOut && phase != modelcanaryv1alpha1.PhaseWarming {
 		return false, ReconcileResult{}, nil
 	}
 
@@ -1533,11 +1533,11 @@ func (r *Reconciler) handlePodFailure(
 // detectPodFailure 按 5.4 的四类现象判 Pod 失败，返回 (reason, message)。判不出来返回空。
 func (r *Reconciler) detectPodFailure(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 ) (string, string) {
 	pendingTimeout := time.Duration(secondsOrDefault(cr.Spec.PendingTimeoutSeconds,
-		modelrolloutv1alpha1.DefaultPendingTimeoutSeconds)) * time.Second
+		modelcanaryv1alpha1.DefaultPendingTimeoutSeconds)) * time.Second
 
 	for _, p := range r.livePodsOfRelease(ctx, cr, release) {
 		for i := range p.Status.ContainerStatuses {
@@ -1548,7 +1548,7 @@ func (r *Reconciler) detectPodFailure(
 				switch cs.State.Waiting.Reason {
 				case "ImagePullBackOff", "ErrImagePull":
 					if r.now().Sub(p.CreationTimestamp.Time) > pendingTimeout {
-						return modelrolloutv1alpha1.ReasonImagePullFailed, fmt.Sprintf(
+						return modelcanaryv1alpha1.ReasonImagePullFailed, fmt.Sprintf(
 							"容器 %s 镜像拉取失败（reason=%s，已持续 %s）",
 							cs.Name, cs.State.Waiting.Reason, r.now().Sub(p.CreationTimestamp.Time))
 					}
@@ -1561,12 +1561,12 @@ func (r *Reconciler) detectPodFailure(
 			}
 			// 容器内存超限：lastState.terminated.reason 为 OOMKilled。
 			if last.Reason == "OOMKilled" {
-				return modelrolloutv1alpha1.ReasonContainerOOM, fmt.Sprintf(
+				return modelcanaryv1alpha1.ReasonContainerOOM, fmt.Sprintf(
 					"容器 %s 被 OOMKilled（restartCount=%d）", cs.Name, cs.RestartCount)
 			}
 			// 权重加载失败：非 0 退出且不是 OOMKilled。
 			if last.ExitCode != 0 {
-				return modelrolloutv1alpha1.ReasonWeightLoadFailed, fmt.Sprintf(
+				return modelcanaryv1alpha1.ReasonWeightLoadFailed, fmt.Sprintf(
 					"容器 %s 退出码 %d（restartCount=%d，modelMemoryBytes=%d）",
 					cs.Name, last.ExitCode, cs.RestartCount, cr.Spec.ModelMemoryBytes)
 			}
@@ -1574,7 +1574,7 @@ func (r *Reconciler) detectPodFailure(
 
 		// CrashLoop：restartCount 在一个 notReadyTimeoutSeconds 窗口内涨了 3 次以上。
 		if reason := r.detectCrashLoop(cr, p); reason != "" {
-			return modelrolloutv1alpha1.ReasonCrashLoopBackOff, reason
+			return modelcanaryv1alpha1.ReasonCrashLoopBackOff, reason
 		}
 	}
 	return "", ""
@@ -1584,7 +1584,7 @@ func (r *Reconciler) detectPodFailure(
 //
 // 没有快照就算不出速率，只能看到一个累计值，所以先记快照再判。
 func (r *Reconciler) detectCrashLoop(
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	p *corev1.Pod,
 ) string {
 	slot, ok := pod.SlotOf(p)
@@ -1606,7 +1606,7 @@ func (r *Reconciler) detectCrashLoop(
 	}
 
 	window := time.Duration(secondsOrDefault(cr.Spec.NotReadyTimeoutSeconds,
-		modelrolloutv1alpha1.DefaultNotReadyTimeoutSeconds)) * time.Second
+		modelcanaryv1alpha1.DefaultNotReadyTimeoutSeconds)) * time.Second
 	if now.Sub(snapshot.SeenAt.Time) > window {
 		return ""
 	}
@@ -1647,11 +1647,11 @@ func pendingExists(pods []*corev1.Pod) bool {
 // 不判这个条件的话，暂停调度、镜像拉取失败、PVC 挂不上的 Pending 也会走重算，白跑一轮。
 func (r *Reconciler) recalcPending(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
 ) (bool, ReconcileResult, error) {
 	timeout := time.Duration(secondsOrDefault(cr.Spec.PendingTimeoutSeconds,
-		modelrolloutv1alpha1.DefaultPendingTimeoutSeconds)) * time.Second
+		modelcanaryv1alpha1.DefaultPendingTimeoutSeconds)) * time.Second
 
 	var pending int32
 	for _, p := range r.livePodsOfRelease(ctx, cr, rev.Release) {
@@ -1682,25 +1682,25 @@ func (r *Reconciler) recalcPending(
 	if plan.Sufficient {
 		// 结论仍然够：不是显存问题，是调度或镜像问题（5.1）。
 		// 9.1：pending_total 的唯一来源——卡在 Pending 但不是容量问题。
-		r.observePending(modelrolloutv1alpha1.ReasonPendingTooLong)
-		_ = r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonPendingTooLong,
+		r.observePending(modelcanaryv1alpha1.ReasonPendingTooLong)
+		_ = r.setDegraded(ctx, cr, modelcanaryv1alpha1.ReasonPendingTooLong,
 			fmt.Sprintf("%d 个副本 Pending 超过 %s，但容量仍然够，检查调度与镜像", pending, timeout))
 		return false, ReconcileResult{}, nil
 	}
 
 	// 结论还不够：ScaleOut 已经是发布中途，不再走 capacityPolicy，直接按失败处理（5.1）。
-	_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonCapacityInsufficient,
+	_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonCapacityInsufficient,
 		fmt.Sprintf("Pending 重算后容量仍然不足（%d 个副本）", pending))
 	_ = r.setCapacityCondition(ctx, cr, false,
-		modelrolloutv1alpha1.ReasonCapacityInsufficient, "Pending 重算后容量仍然不足")
-	next, nerr := r.SM.Next(modelrolloutv1alpha1.PhaseScaleOut, CapacityEvent{
+		modelcanaryv1alpha1.ReasonCapacityInsufficient, "Pending 重算后容量仍然不足")
+	next, nerr := r.SM.Next(modelcanaryv1alpha1.PhaseScaleOut, CapacityEvent{
 		Sufficient:  false,
 		FirstDeploy: cr.Status.StableRevision == "",
 	})
 	if nerr != nil {
 		return true, ReconcileResult{}, nerr
 	}
-	res, terr := r.transition(ctx, cr, next, modelrolloutv1alpha1.ReasonCapacityInsufficient)
+	res, terr := r.transition(ctx, cr, next, modelcanaryv1alpha1.ReasonCapacityInsufficient)
 	return true, res, terr
 }
 
@@ -1720,7 +1720,7 @@ func podScheduledUnschedulable(p *corev1.Pod) *metav1.Time {
 // targets 只放这个 release 的 Pod：不先过滤的话 selector 指向的版本会落进桶三被优先删掉（6.2）。
 func (r *Reconciler) shrinkRelease(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 	want int32,
 ) error {
@@ -1756,8 +1756,8 @@ func (r *Reconciler) shrinkRelease(
 // 容量不够只写 Degraded=ReplicaShortfall，不阻塞回滚：现场保住了，等人处理（4.7）。
 func (r *Reconciler) ensureStableReplicas(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
 	tmpl corev1.PodTemplateSpec,
 	want int32,
 ) error {
@@ -1775,7 +1775,7 @@ func (r *Reconciler) ensureStableReplicas(
 	}
 	if !plan.Sufficient {
 		// 4.7：canary 还占着显存时判不够是设计意图，先不补。
-		return r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonReplicaShortfall,
+		return r.setDegraded(ctx, cr, modelcanaryv1alpha1.ReasonReplicaShortfall,
 			fmt.Sprintf("副本补齐暂缓：还差 %d 字节，等 canary 让出显存", plan.ShortageBytes))
 	}
 	if err := r.ensureReplicas(ctx, cr, rev, tmpl, want, plan.Assignments); err != nil {
@@ -1788,14 +1788,14 @@ func (r *Reconciler) ensureStableReplicas(
 // 且传播延迟已过」时把中断窗口结账（12.7）。
 func (r *Reconciler) settleInterruptWindow(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) error {
 	startedAt := cr.Status.InterruptStartedAt
 	if startedAt == nil {
 		return nil
 	}
 	now := r.now()
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		if st.InterruptStartedAt == nil {
 			return
 		}
@@ -1807,7 +1807,7 @@ func (r *Reconciler) settleInterruptWindow(
 // warmupComplete 判断每个位置是否都已发满 warmupCount 条（4.3）。
 func warmupComplete(
 	pods []*corev1.Pod,
-	state map[string]modelrolloutv1alpha1.WarmupState,
+	state map[string]modelcanaryv1alpha1.WarmupState,
 	count int32,
 ) bool {
 	if len(pods) == 0 {
@@ -1847,7 +1847,7 @@ func allSlotsResolvable(pods []*corev1.Pod) bool {
 }
 
 // warmupSentTotal 累计所有位置已经发出的预热条数（3.3 的「预热条数在增加」）。
-func warmupSentTotal(state map[string]modelrolloutv1alpha1.WarmupState) int32 {
+func warmupSentTotal(state map[string]modelcanaryv1alpha1.WarmupState) int32 {
 	var n int32
 	for _, st := range state {
 		n += st.Sent
@@ -1858,7 +1858,7 @@ func warmupSentTotal(state map[string]modelrolloutv1alpha1.WarmupState) int32 {
 // warmupFailedPositions 数连续失败满 3 条的位置数（12.2）。
 func warmupFailedPositions(
 	pods []*corev1.Pod,
-	state map[string]modelrolloutv1alpha1.WarmupState,
+	state map[string]modelcanaryv1alpha1.WarmupState,
 ) int {
 	bad := 0
 	for _, p := range pods {
@@ -1887,18 +1887,18 @@ func warmupFailureThreshold(n int) int {
 // 且本次启动距现在未超过 loadTimeoutSeconds。四条同时成立就继续等，只推进 lastProgressAt。
 func (r *Reconciler) rebuildStalePods(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
 	tmpl corev1.PodTemplateSpec,
 	pods []*corev1.Pod,
 ) (bool, ReconcileResult, error) {
 	notReadyTimeout := time.Duration(secondsOrDefault(cr.Spec.NotReadyTimeoutSeconds,
-		modelrolloutv1alpha1.DefaultNotReadyTimeoutSeconds)) * time.Second
+		modelcanaryv1alpha1.DefaultNotReadyTimeoutSeconds)) * time.Second
 	loadTimeout := time.Duration(secondsOrDefault(cr.Spec.LoadTimeoutSeconds,
-		modelrolloutv1alpha1.DefaultLoadTimeoutSeconds)) * time.Second
+		modelcanaryv1alpha1.DefaultLoadTimeoutSeconds)) * time.Second
 	maxAttempts := cr.Spec.MaxRebuildAttempts
 	if maxAttempts <= 0 {
-		maxAttempts = modelrolloutv1alpha1.DefaultMaxRebuildAttempts
+		maxAttempts = modelcanaryv1alpha1.DefaultMaxRebuildAttempts
 	}
 
 	pm := r.podsFor(cr)
@@ -1923,9 +1923,9 @@ func (r *Reconciler) rebuildStalePods(
 		key := slot.String()
 		if cr.Status.RebuildAttempts[key] >= maxAttempts {
 			// 4.1：达上限就停止重建，写 Degraded=RebuildExhausted，phase 保持不动。
-			_ = r.setDegraded(ctx, cr, modelrolloutv1alpha1.ReasonRebuildExhausted,
+			_ = r.setDegraded(ctx, cr, modelcanaryv1alpha1.ReasonRebuildExhausted,
 				fmt.Sprintf("位置 %s 连续重建 %d 次仍未就绪，已停止重建", key, maxAttempts))
-			_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonRebuildExhausted,
+			_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonRebuildExhausted,
 				fmt.Sprintf("位置 %s 重建次数用尽（%d 次），等用户改 retry 注解或换版本", key, maxAttempts))
 			return false, ReconcileResult{}, nil
 		}
@@ -1940,7 +1940,7 @@ func (r *Reconciler) rebuildStalePods(
 		//
 		// 先写后动的最坏情况是「消耗了一次计数但重建没成功」，比无限重建安全得多；
 		// 重建失败时下面会把这一格退回去，不让用户白占熔断预算。
-		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			if st.RebuildAttempts == nil {
 				st.RebuildAttempts = map[string]int32{}
 			}
@@ -1952,7 +1952,7 @@ func (r *Reconciler) rebuildStalePods(
 		if err := pm.Rebuild(ctx, tmpl, rev, slot); err != nil {
 			// 重建没成，把这一格退回去：失败的原因通常是暂时性的（对象还在终止中），
 			// 不该记成这个位置的「连续重建」。
-			_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+			_ = r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 				if st.RebuildAttempts != nil {
 					st.RebuildAttempts[key] = attempts - 1
 				}
@@ -1962,7 +1962,7 @@ func (r *Reconciler) rebuildStalePods(
 
 		// 重建成功：换 Pod 之后这个位置的探测计数必须整体重置（5.2）。
 		// 放在 Rebuild 之后写，避免重建失败时把还在跑的那个 Pod 的探测历史清掉。
-		if err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		if err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			delete(st.ProbeState, key)
 			delete(st.WarmupSent, key)
 		}); err != nil {

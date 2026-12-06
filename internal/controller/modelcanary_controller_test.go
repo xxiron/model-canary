@@ -44,11 +44,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/clock"
+	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/clock"
 )
 
-var _ = Describe("ModelRollout Controller", func() {
+var _ = Describe("ModelCanary Controller", func() {
 	ctx := context.Background()
 
 	// createNode 造一个能参与容量计算的节点。
@@ -59,7 +59,7 @@ var _ = Describe("ModelRollout Controller", func() {
 		node := testNode(name, 120<<30, 4, 1)
 		Expect(k8sClient.Create(ctx, node)).To(Succeed())
 		node.Status.Allocatable = corev1.ResourceList{
-			corev1.ResourceName(modelrolloutv1alpha1.ResourceNvidiaGPU): *resource.NewQuantity(4, resource.DecimalSI),
+			corev1.ResourceName(modelcanaryv1alpha1.ResourceNvidiaGPU): *resource.NewQuantity(4, resource.DecimalSI),
 		}
 		Expect(k8sClient.Status().Update(ctx, node)).To(Succeed())
 		DeferCleanup(func() {
@@ -75,7 +75,7 @@ var _ = Describe("ModelRollout Controller", func() {
 			// warmupCount 用 1：envtest 里 Pod 拿不到 IP，预热发不出去（见下面的 givePodsIP）。
 			// 原本想用文档支持的 warmupCount=0 跳过预热，但调不过去 —— 字段的 JSON tag 是
 			// omitempty，0 在真 apiserver 上会被 CRD 默认值 20 顶掉（F3 发现的缺陷，见报告）。
-			cr := NewSampleModelRollout(key.Name, key.Namespace)
+			cr := NewSampleModelCanary(key.Name, key.Namespace)
 			cr.Spec.Replicas = 1
 			cr.Spec.WarmupCount = int32Ptr(1)
 			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
@@ -95,7 +95,7 @@ var _ = Describe("ModelRollout Controller", func() {
 				var pods corev1.PodList
 				Expect(k8sClient.List(ctx, &pods,
 					client.InNamespace(key.Namespace),
-					client.MatchingLabels{modelrolloutv1alpha1.LabelName: key.Name},
+					client.MatchingLabels{modelcanaryv1alpha1.LabelName: key.Name},
 				)).To(Succeed())
 				for i := range pods.Items {
 					pod := pods.Items[i]
@@ -110,16 +110,16 @@ var _ = Describe("ModelRollout Controller", func() {
 			// 首部署的固定链路（4.2）：finalizer → Preflight → ScaleOut → Warming →
 			// Promoted → Idle。每轮 Reconcile 只推进一跳，所以循环推。
 			deadline := 20
-			var last *modelrolloutv1alpha1.ModelRollout
+			var last *modelcanaryv1alpha1.ModelCanary
 			for range deadline {
 				givePodsIP()
 
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				Expect(err).NotTo(HaveOccurred(), "8.1 要求出错也返回 result，不能返回 error")
 
-				last = &modelrolloutv1alpha1.ModelRollout{}
+				last = &modelcanaryv1alpha1.ModelCanary{}
 				Expect(k8sClient.Get(ctx, key, last)).To(Succeed())
-				if last.Status.Phase == modelrolloutv1alpha1.PhaseIdle && len(last.Status.RevisionHistory) > 0 {
+				if last.Status.Phase == modelcanaryv1alpha1.PhaseIdle && len(last.Status.RevisionHistory) > 0 {
 					break
 				}
 				// 假时钟往前挪一点：阶段超时与传播延迟都用它算，真等会把用例拖死。
@@ -127,7 +127,7 @@ var _ = Describe("ModelRollout Controller", func() {
 			}
 
 			By("phase 与发布结果")
-			Expect(last.Status.Phase).To(Equal(modelrolloutv1alpha1.PhaseIdle),
+			Expect(last.Status.Phase).To(Equal(modelcanaryv1alpha1.PhaseIdle),
 				"首部署没有收敛到 Idle：phase=%q reason=%q", last.Status.Phase, last.Status.PhaseReason)
 			Expect(last.Status.StableRevision).To(Equal(cr.Spec.Revision))
 			Expect(last.Status.StableRelease).NotTo(BeEmpty())
@@ -140,23 +140,23 @@ var _ = Describe("ModelRollout Controller", func() {
 			By("revisionHistory：一条 Succeeded")
 			Expect(last.Status.RevisionHistory).To(HaveLen(1))
 			Expect(last.Status.RevisionHistory[0].Revision).To(Equal(cr.Spec.Revision))
-			Expect(last.Status.RevisionHistory[0].Result).To(Equal(modelrolloutv1alpha1.ResultSucceeded))
+			Expect(last.Status.RevisionHistory[0].Result).To(Equal(modelcanaryv1alpha1.ResultSucceeded))
 			Expect(last.Status.RevisionHistory[0].FinishedAt).NotTo(BeNil())
 
 			By("conditions：容量与 Service 都必须是 True")
-			cond, ok := conditionOf(last, modelrolloutv1alpha1.ConditionCapacityAvailable)
+			cond, ok := conditionOf(last, modelcanaryv1alpha1.ConditionCapacityAvailable)
 			Expect(ok).To(BeTrue(), "首部署成功后要有 CapacityAvailable condition")
-			Expect(cond.Status).To(Equal(modelrolloutv1alpha1.ConditionTrue))
+			Expect(cond.Status).To(Equal(modelcanaryv1alpha1.ConditionTrue))
 
-			cond, ok = conditionOf(last, modelrolloutv1alpha1.ConditionServiceReady)
+			cond, ok = conditionOf(last, modelcanaryv1alpha1.ConditionServiceReady)
 			Expect(ok).To(BeTrue(), "首部署成功后要有 ServiceReady condition")
-			Expect(cond.Status).To(Equal(modelrolloutv1alpha1.ConditionTrue))
+			Expect(cond.Status).To(Equal(modelcanaryv1alpha1.ConditionTrue))
 
 			By("Service：selector 指向 stable release，端口是 spec.servicePort")
 			var svc corev1.Service
 			Expect(k8sClient.Get(ctx, key, &svc)).To(Succeed())
-			Expect(svc.Spec.Selector[modelrolloutv1alpha1.LabelRelease]).To(Equal(last.Status.StableRelease))
-			Expect(svc.Spec.Selector[modelrolloutv1alpha1.LabelName]).To(Equal(key.Name))
+			Expect(svc.Spec.Selector[modelcanaryv1alpha1.LabelRelease]).To(Equal(last.Status.StableRelease))
+			Expect(svc.Spec.Selector[modelcanaryv1alpha1.LabelName]).To(Equal(key.Name))
 			Expect(svc.Spec.Ports).To(HaveLen(1))
 			Expect(svc.Spec.Ports[0].Port).To(Equal(cr.Spec.ServicePort))
 			Expect(svc.Spec.Ports[0].TargetPort.IntValue()).To(Equal(int(cr.Spec.ServicePort)))
@@ -167,10 +167,10 @@ var _ = Describe("ModelRollout Controller", func() {
 			var pods corev1.PodList
 			Expect(k8sClient.List(ctx, &pods,
 				client.InNamespace(key.Namespace),
-				client.MatchingLabels{modelrolloutv1alpha1.LabelName: key.Name},
+				client.MatchingLabels{modelcanaryv1alpha1.LabelName: key.Name},
 			)).To(Succeed())
 			Expect(pods.Items).To(HaveLen(int(cr.Spec.Replicas)))
-			Expect(pods.Items[0].Labels[modelrolloutv1alpha1.LabelRelease]).To(Equal(last.Status.StableRelease))
+			Expect(pods.Items[0].Labels[modelcanaryv1alpha1.LabelRelease]).To(Equal(last.Status.StableRelease))
 			Expect(gatePassed(&pods.Items[0])).To(BeTrue(), "探测通过后 gate 必须是 True")
 		})
 	})
@@ -188,14 +188,14 @@ var _ = Describe("ModelRollout Controller", func() {
 		It("显式写 0 必须原样落盘（跳过预热是可表达的）", func() {
 			key := types.NamespacedName{Name: "warmup-zero", Namespace: "default"}
 
-			cr := NewSampleModelRollout(key.Name, key.Namespace)
+			cr := NewSampleModelCanary(key.Name, key.Namespace)
 			cr.Spec.WarmupCount = int32Ptr(0)
 			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, cr))).To(Succeed())
 			})
 
-			got := &modelrolloutv1alpha1.ModelRollout{}
+			got := &modelcanaryv1alpha1.ModelCanary{}
 			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 
 			Expect(got.Spec.WarmupCount).NotTo(BeNil(),
@@ -209,16 +209,16 @@ var _ = Describe("ModelRollout Controller", func() {
 		It("不写 warmupCount 时 CRD 默认值 20 生效", func() {
 			key := types.NamespacedName{Name: "warmup-absent", Namespace: "default"}
 
-			cr := NewSampleModelRollout(key.Name, key.Namespace)
+			cr := NewSampleModelCanary(key.Name, key.Namespace)
 			cr.Spec.WarmupCount = nil
 			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, cr))).To(Succeed())
 			})
 
-			got := &modelrolloutv1alpha1.ModelRollout{}
+			got := &modelcanaryv1alpha1.ModelCanary{}
 			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
-			Expect(got.Spec.WarmupCountOrDefault()).To(BeEquivalentTo(modelrolloutv1alpha1.DefaultWarmupCount))
+			Expect(got.Spec.WarmupCountOrDefault()).To(BeEquivalentTo(modelcanaryv1alpha1.DefaultWarmupCount))
 			Expect(got.Spec.SkipsWarmup()).To(BeFalse())
 		})
 	})
@@ -227,7 +227,7 @@ var _ = Describe("ModelRollout Controller", func() {
 		It("重读最新对象再重放 mutate，不能拿旧 status 算 patch", func() {
 			key := types.NamespacedName{Name: "status-conflict", Namespace: "default"}
 
-			cr := NewSampleModelRollout(key.Name, key.Namespace)
+			cr := NewSampleModelCanary(key.Name, key.Namespace)
 			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, cr))).To(Succeed())
@@ -241,14 +241,14 @@ var _ = Describe("ModelRollout Controller", func() {
 
 			// mutate 是「读改写」：只有基于重读到的 42 才会得到 43。
 			// 如果实现把第一次基于 0 算出的 patch 硬推上去，结果是 1。
-			Expect(store.Patch(ctx, key, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+			Expect(store.Patch(ctx, key, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 				st.RetryCount++
 			})).To(Succeed())
 
 			Expect(racing.attempts.Load()).To(BeEquivalentTo(2),
 				"第一次应当以 409 失败、第二次重读后成功")
 
-			got := &modelrolloutv1alpha1.ModelRollout{}
+			got := &modelcanaryv1alpha1.ModelCanary{}
 			Expect(k8sClient.Get(ctx, key, got)).To(Succeed())
 			Expect(got.Status.RetryCount).To(BeEquivalentTo(43),
 				"重试必须基于重读后的最新 status 重新算（42+1）；得到 1 说明用的是入口视图的旧对象")
@@ -289,7 +289,7 @@ func (s *conflictOnceStatus) Patch(
 ) error {
 	s.parent.attempts.Add(1)
 	if s.parent.raced.CompareAndSwap(false, true) {
-		latest := &modelrolloutv1alpha1.ModelRollout{}
+		latest := &modelcanaryv1alpha1.ModelCanary{}
 		if err := s.parent.racer.Get(ctx, s.parent.key, latest); err != nil {
 			return err
 		}
@@ -298,7 +298,7 @@ func (s *conflictOnceStatus) Patch(
 			return err
 		}
 		return apierrors.NewConflict(
-			schema.GroupResource{Group: modelrolloutv1alpha1.GroupVersion.Group, Resource: "modelrollouts"},
+			schema.GroupResource{Group: modelcanaryv1alpha1.GroupVersion.Group, Resource: "modelcanaries"},
 			s.parent.key.Name,
 			fmt.Errorf("simulated concurrent status write"),
 		)
@@ -306,20 +306,20 @@ func (s *conflictOnceStatus) Patch(
 	return s.SubResourceWriter.Patch(ctx, obj, patch, opts...)
 }
 
-// NewSampleModelRollout 造一个能通过 webhook 校验的最小 CR（详细设计 8.3 的校验链）。
-func NewSampleModelRollout(name, namespace string) *modelrolloutv1alpha1.ModelRollout {
-	tmpl, err := modelrolloutv1alpha1.RawPodTemplateSpec(&corev1.PodTemplateSpec{
+// NewSampleModelCanary 造一个能通过 webhook 校验的最小 CR（详细设计 8.3 的校验链）。
+func NewSampleModelCanary(name, namespace string) *modelcanaryv1alpha1.ModelCanary {
+	tmpl, err := modelcanaryv1alpha1.RawPodTemplateSpec(&corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{
 				Name:  "vllm",
 				Image: "vllm/vllm-openai:latest",
 				Ports: []corev1.ContainerPort{{
 					Name:          "http",
-					ContainerPort: modelrolloutv1alpha1.DefaultServicePort,
+					ContainerPort: modelcanaryv1alpha1.DefaultServicePort,
 				}},
 				Resources: corev1.ResourceRequirements{
 					Limits: corev1.ResourceList{
-						corev1.ResourceName(modelrolloutv1alpha1.ResourceNvidiaGPU): *resource.NewQuantity(1, resource.DecimalSI),
+						corev1.ResourceName(modelcanaryv1alpha1.ResourceNvidiaGPU): *resource.NewQuantity(1, resource.DecimalSI),
 					},
 				},
 			}},
@@ -329,29 +329,29 @@ func NewSampleModelRollout(name, namespace string) *modelrolloutv1alpha1.ModelRo
 		panic(err)
 	}
 
-	return &modelrolloutv1alpha1.ModelRollout{
+	return &modelcanaryv1alpha1.ModelCanary{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec: modelrolloutv1alpha1.ModelRolloutSpec{
+		Spec: modelcanaryv1alpha1.ModelCanarySpec{
 			Replicas:         1,
 			Revision:         "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			ModelMemoryBytes: 20 << 30,
-			CapacityPolicy:   modelrolloutv1alpha1.CapacityPolicyFail,
-			ConflictPolicy:   modelrolloutv1alpha1.ConflictPolicyAbort,
+			CapacityPolicy:   modelcanaryv1alpha1.CapacityPolicyFail,
+			ConflictPolicy:   modelcanaryv1alpha1.ConflictPolicyAbort,
 			RollbackReplicas: 1,
-			ServicePort:      modelrolloutv1alpha1.DefaultServicePort,
-			ReadinessPath:    modelrolloutv1alpha1.ReadinessPathChatCompletions,
+			ServicePort:      modelcanaryv1alpha1.DefaultServicePort,
+			ReadinessPath:    modelcanaryv1alpha1.ReadinessPathChatCompletions,
 			AutoRollback:     true,
-			WarmupCount:      int32Ptr(modelrolloutv1alpha1.DefaultWarmupCount),
+			WarmupCount:      int32Ptr(modelcanaryv1alpha1.DefaultWarmupCount),
 			Template:         *tmpl,
 
-			Analysis: modelrolloutv1alpha1.AnalysisSpec{
-				Duration:         modelrolloutv1alpha1.DefaultAnalysisDurationSeconds,
-				FailureThreshold: modelrolloutv1alpha1.DefaultAnalysisFailureThreshold,
-				Metrics: []modelrolloutv1alpha1.MetricRule{{
-					Name:            modelrolloutv1alpha1.DefaultAnalysisMetricName,
-					Unit:            modelrolloutv1alpha1.DefaultAnalysisMetricUnit,
-					Threshold:       modelrolloutv1alpha1.DefaultAnalysisMetricThreshold,
-					QuantilePercent: modelrolloutv1alpha1.DefaultAnalysisMetricQuantile,
+			Analysis: modelcanaryv1alpha1.AnalysisSpec{
+				Duration:         modelcanaryv1alpha1.DefaultAnalysisDurationSeconds,
+				FailureThreshold: modelcanaryv1alpha1.DefaultAnalysisFailureThreshold,
+				Metrics: []modelcanaryv1alpha1.MetricRule{{
+					Name:            modelcanaryv1alpha1.DefaultAnalysisMetricName,
+					Unit:            modelcanaryv1alpha1.DefaultAnalysisMetricUnit,
+					Threshold:       modelcanaryv1alpha1.DefaultAnalysisMetricThreshold,
+					QuantilePercent: modelcanaryv1alpha1.DefaultAnalysisMetricQuantile,
 				}},
 			},
 		},

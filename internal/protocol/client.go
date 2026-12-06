@@ -21,7 +21,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // NewClient 造一个受控的 HTTP client（详细设计 5.2、7）：

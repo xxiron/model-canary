@@ -22,8 +22,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/pod"
 )
 
 // 本文件是详细设计 12.3 的 spec 指纹。
@@ -51,7 +51,7 @@ type specFingerprintInput struct {
 // template 的规范化复用 internal/pod.TemplateHash 那套逻辑（丢 nil、排序 key），
 // 保证字段顺序和 map 遍历顺序都不影响结果——否则同一个 spec 每轮都会算出新指纹，
 // 发布会被无休止地重新触发。
-func SpecFingerprint(spec v1alpha1.ModelRolloutSpec) (string, error) {
+func SpecFingerprint(spec v1alpha1.ModelCanarySpec) (string, error) {
 	tmpl, err := spec.PodTemplate()
 	if err != nil {
 		return "", fmt.Errorf("SpecFingerprint: parse template: %w", err)
@@ -93,7 +93,7 @@ func EngineFingerprint(digest string, templateHash string) string {
 }
 
 // SameSpec 比较两份 spec 的指纹，供 Route 判定用。
-func SameSpec(a, b v1alpha1.ModelRolloutSpec) (bool, error) {
+func SameSpec(a, b v1alpha1.ModelCanarySpec) (bool, error) {
 	ha, err := SpecFingerprint(a)
 	if err != nil {
 		return false, err

@@ -29,14 +29,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/pod"
+	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/pod"
 )
 
 // 本文件是详细设计 8.3「准入校验」的表驱动单测。
 //
 // 全部是纯函数测试，不起 envtest：Default / ValidateCreate / ValidateUpdate 都只依赖入参对象，
-// 构造一个 ModelRollout 直接调即可。envtest 套件留在 webhook_suite_test.go，两者互不影响。
+// 构造一个 ModelCanary 直接调即可。envtest 套件留在 webhook_suite_test.go，两者互不影响。
 //
 // 覆盖要求：拒绝链的每一条规则至少一个正例和一个反例；清洗的每一步都要验到落盘后的形态。
 
@@ -56,10 +56,10 @@ func testContainer() corev1.Container {
 	return corev1.Container{
 		Name:  "server",
 		Image: testImage,
-		Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: modelrolloutv1alpha1.DefaultServicePort}},
+		Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: modelcanaryv1alpha1.DefaultServicePort}},
 		Resources: corev1.ResourceRequirements{
 			Limits: corev1.ResourceList{
-				corev1.ResourceName(modelrolloutv1alpha1.ResourceNvidiaGPU): resource.MustParse("1"),
+				corev1.ResourceName(modelcanaryv1alpha1.ResourceNvidiaGPU): resource.MustParse("1"),
 			},
 		},
 	}
@@ -79,27 +79,27 @@ func testTemplate() *corev1.PodTemplateSpec {
 // mustRawTemplate 把模板序列化成 RawExtension。
 func mustRawTemplate(t *testing.T, tmpl *corev1.PodTemplateSpec) runtime.RawExtension {
 	t.Helper()
-	raw, err := modelrolloutv1alpha1.RawPodTemplateSpec(tmpl)
+	raw, err := modelcanaryv1alpha1.RawPodTemplateSpec(tmpl)
 	if err != nil {
 		t.Fatalf("序列化模板失败: %v", err)
 	}
 	return *raw
 }
 
-// validRollout 造一个全字段合法的 ModelRollout，用法是「先造合法对象，再按用例改坏一个字」。
-func validRollout(t *testing.T) *modelrolloutv1alpha1.ModelRollout {
+// validRollout 造一个全字段合法的 ModelCanary，用法是「先造合法对象，再按用例改坏一个字」。
+func validRollout(t *testing.T) *modelcanaryv1alpha1.ModelCanary {
 	t.Helper()
-	return &modelrolloutv1alpha1.ModelRollout{
+	return &modelcanaryv1alpha1.ModelCanary{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: "default"},
-		Spec: modelrolloutv1alpha1.ModelRolloutSpec{
+		Spec: modelcanaryv1alpha1.ModelCanarySpec{
 			Replicas:                 2,
 			Revision:                 testDigest,
 			Template:                 mustRawTemplate(t, testTemplate()),
 			ModelMemoryBytes:         20 << 30,
-			CapacityPolicy:           modelrolloutv1alpha1.CapacityPolicyFail,
-			ConflictPolicy:           modelrolloutv1alpha1.ConflictPolicyAbort,
+			CapacityPolicy:           modelcanaryv1alpha1.CapacityPolicyFail,
+			ConflictPolicy:           modelcanaryv1alpha1.ConflictPolicyAbort,
 			RollbackReplicas:         1,
-			ServicePort:              modelrolloutv1alpha1.DefaultServicePort,
+			ServicePort:              modelcanaryv1alpha1.DefaultServicePort,
 			ProgressDeadlineSeconds:  600,
 			RolloutTimeoutSeconds:    3600,
 			DeployDeadlineSeconds:    1800,
@@ -107,20 +107,20 @@ func validRollout(t *testing.T) *modelrolloutv1alpha1.ModelRollout {
 			NotReadyTimeoutSeconds:   300,
 			LoadTimeoutSeconds:       1200,
 			MaxRebuildAttempts:       5,
-			ReadinessPath:            modelrolloutv1alpha1.ReadinessPathChatCompletions,
+			ReadinessPath:            modelcanaryv1alpha1.ReadinessPathChatCompletions,
 			ReadinessTTFTMillis:      2000,
 			TrafficShiftDelaySeconds: 10,
 			AutoRollback:             true,
 			WarmupCount:              int32Ptr(20),
 			WarmupPrompts:            []string{"Say hello."},
 			FailedTTLSeconds:         3600,
-			Analysis:                 modelrolloutv1alpha1.AnalysisSpec{Duration: 300, FailureThreshold: 3},
+			Analysis:                 modelcanaryv1alpha1.AnalysisSpec{Duration: 300, FailureThreshold: 3},
 		},
 	}
 }
 
 // templateOf 取出对象当前的模板，解析不出来直接让测试失败（测试里不该出现）。
-func templateOf(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) *corev1.PodTemplateSpec {
+func templateOf(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) *corev1.PodTemplateSpec {
 	t.Helper()
 	tmpl, err := obj.Spec.PodTemplate()
 	if err != nil {
@@ -133,7 +133,7 @@ func templateOf(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) *corev1.Po
 }
 
 // editTemplate 读模板、交给 edit 改、再写回。
-func editTemplate(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout, edit func(tmpl *corev1.PodTemplateSpec)) {
+func editTemplate(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary, edit func(tmpl *corev1.PodTemplateSpec)) {
 	t.Helper()
 	tmpl := templateOf(t, obj)
 	edit(tmpl)
@@ -218,29 +218,29 @@ func TestDefaultForcesManagedLabels(t *testing.T) {
 	obj.Annotations = map[string]string{"user-annotation": "keep"}
 
 	editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
-		tmpl.Labels[modelrolloutv1alpha1.LabelName] = "别人写的名字"
-		tmpl.Labels[modelrolloutv1alpha1.LabelRevision] = "deadbeef"
-		tmpl.Labels[modelrolloutv1alpha1.LabelRelease] = "ffffffffffff"
+		tmpl.Labels[modelcanaryv1alpha1.LabelName] = "别人写的名字"
+		tmpl.Labels[modelcanaryv1alpha1.LabelRevision] = "deadbeef"
+		tmpl.Labels[modelcanaryv1alpha1.LabelRelease] = "ffffffffffff"
 		tmpl.Annotations = map[string]string{"user-note": "keep"}
 	})
 
-	if err := (&ModelRolloutDefaulter{}).Default(context.Background(), obj); err != nil {
+	if err := (&ModelCanaryDefaulter{}).Default(context.Background(), obj); err != nil {
 		t.Fatalf("Default() 返回错误: %v", err)
 	}
 
 	tmpl := templateOf(t, obj)
-	if got, want := tmpl.Labels[modelrolloutv1alpha1.LabelName], "qwen"; got != want {
+	if got, want := tmpl.Labels[modelcanaryv1alpha1.LabelName], "qwen"; got != want {
 		t.Errorf("name 标签 = %q，期望 %q", got, want)
 	}
 	wantRevision := pod.RevisionShortHash(testDigest)
-	if got := tmpl.Labels[modelrolloutv1alpha1.LabelRevision]; got != wantRevision {
+	if got := tmpl.Labels[modelcanaryv1alpha1.LabelRevision]; got != wantRevision {
 		t.Errorf("revision 标签 = %q，期望 %q（RevisionShortHash）", got, wantRevision)
 	}
 	if len(wantRevision) != 12 {
 		t.Fatalf("revision 短哈希长度 = %d，期望 12", len(wantRevision))
 	}
 	// release 由 revision 完整 digest 加模板内容哈希算出（详细设计 2.3）。
-	if got, want := tmpl.Labels[modelrolloutv1alpha1.LabelRelease], pod.Release(testDigest, contentHashOf(t, tmpl)); got != want {
+	if got, want := tmpl.Labels[modelcanaryv1alpha1.LabelRelease], pod.Release(testDigest, contentHashOf(t, tmpl)); got != want {
 		t.Errorf("release 标签 = %q，期望 %q（pod.Release(revision, template 内容哈希)）", got, want)
 	}
 	if got := tmpl.Labels["team"]; got != "llm" {
@@ -265,9 +265,9 @@ func contentHashOf(t *testing.T, tmpl *corev1.PodTemplateSpec) string {
 	t.Helper()
 	stripped := tmpl.DeepCopy()
 	for _, key := range []string{
-		modelrolloutv1alpha1.LabelName,
-		modelrolloutv1alpha1.LabelRevision,
-		modelrolloutv1alpha1.LabelRelease,
+		modelcanaryv1alpha1.LabelName,
+		modelcanaryv1alpha1.LabelRevision,
+		modelcanaryv1alpha1.LabelRelease,
 	} {
 		delete(stripped.Labels, key)
 	}
@@ -285,7 +285,7 @@ func contentHashOf(t *testing.T, tmpl *corev1.PodTemplateSpec) string {
 // TestDefaultReleaseDependsOnTemplateContent 验证 release 跟着模板内容变（详细设计 2.3：
 // 权重不变只换镜像，revision 不变而 release 变）。
 func TestDefaultReleaseDependsOnTemplateContent(t *testing.T) {
-	defaulter := &ModelRolloutDefaulter{}
+	defaulter := &ModelCanaryDefaulter{}
 	ctx := context.Background()
 
 	releaseOf := func(image string) string {
@@ -296,7 +296,7 @@ func TestDefaultReleaseDependsOnTemplateContent(t *testing.T) {
 		if err := defaulter.Default(ctx, obj); err != nil {
 			t.Fatalf("Default() 返回错误: %v", err)
 		}
-		return templateOf(t, obj).Labels[modelrolloutv1alpha1.LabelRelease]
+		return templateOf(t, obj).Labels[modelcanaryv1alpha1.LabelRelease]
 	}
 
 	same1 := releaseOf(testImage)
@@ -311,7 +311,7 @@ func TestDefaultReleaseDependsOnTemplateContent(t *testing.T) {
 	}
 }
 
-// TestDefaultInjectsReadinessGate 验证注入 model-rollout/ProbePassed（详细设计 2.2、8.3）。
+// TestDefaultInjectsReadinessGate 验证注入 model-canary/ProbePassed（详细设计 2.2、8.3）。
 func TestDefaultInjectsReadinessGate(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -320,17 +320,17 @@ func TestDefaultInjectsReadinessGate(t *testing.T) {
 	}{
 		{
 			name:      "没有 gate 时注入一条",
-			wantGates: []corev1.PodConditionType{modelrolloutv1alpha1.ProbePassedCondition},
+			wantGates: []corev1.PodConditionType{modelcanaryv1alpha1.ProbePassedCondition},
 		},
 		{
 			name:      "已有别的 gate 时保留并追加",
 			existing:  []corev1.PodReadinessGate{{ConditionType: "example.com/Other"}},
-			wantGates: []corev1.PodConditionType{"example.com/Other", modelrolloutv1alpha1.ProbePassedCondition},
+			wantGates: []corev1.PodConditionType{"example.com/Other", modelcanaryv1alpha1.ProbePassedCondition},
 		},
 		{
 			name:      "已经有本 gate 时不重复追加",
-			existing:  []corev1.PodReadinessGate{{ConditionType: modelrolloutv1alpha1.ProbePassedCondition}},
-			wantGates: []corev1.PodConditionType{modelrolloutv1alpha1.ProbePassedCondition},
+			existing:  []corev1.PodReadinessGate{{ConditionType: modelcanaryv1alpha1.ProbePassedCondition}},
+			wantGates: []corev1.PodConditionType{modelcanaryv1alpha1.ProbePassedCondition},
 		},
 	}
 
@@ -342,7 +342,7 @@ func TestDefaultInjectsReadinessGate(t *testing.T) {
 					tmpl.Spec.ReadinessGates = append([]corev1.PodReadinessGate(nil), c.existing...)
 				})
 			}
-			if err := (&ModelRolloutDefaulter{}).Default(context.Background(), obj); err != nil {
+			if err := (&ModelCanaryDefaulter{}).Default(context.Background(), obj); err != nil {
 				t.Fatalf("Default() 返回错误: %v", err)
 			}
 			got := templateOf(t, obj).Spec.ReadinessGates
@@ -382,7 +382,7 @@ func TestDefaultCleansPodTemplate(t *testing.T) {
 			{
 				Name:           "server",
 				Image:          testImage,
-				Ports:          []corev1.ContainerPort{{Name: "http", ContainerPort: modelrolloutv1alpha1.DefaultServicePort}},
+				Ports:          []corev1.ContainerPort{{Name: "http", ContainerPort: modelcanaryv1alpha1.DefaultServicePort}},
 				Resources:      testContainer().Resources,
 				Lifecycle:      userPreStop,
 				ReadinessProbe: userProbe,
@@ -392,7 +392,7 @@ func TestDefaultCleansPodTemplate(t *testing.T) {
 		}
 	})
 
-	if err := (&ModelRolloutDefaulter{}).Default(context.Background(), obj); err != nil {
+	if err := (&ModelCanaryDefaulter{}).Default(context.Background(), obj); err != nil {
 		t.Fatalf("Default() 返回错误: %v", err)
 	}
 
@@ -441,11 +441,11 @@ func TestDefaultCleansPodTemplate(t *testing.T) {
 func TestDefaultIsIdempotent(t *testing.T) {
 	cases := []struct {
 		name string
-		edit func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout)
+		edit func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary)
 	}{
 		{
 			name: "模板带用户标签",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.Spec.NodeName = "node-a"
 					tmpl.Labels["team"] = "llm"
@@ -456,7 +456,7 @@ func TestDefaultIsIdempotent(t *testing.T) {
 			// 一个用户标签都没有时，摘掉受管标签会得到空 map；
 			// 若空 map 不归零成 nil，第二遍算出的模板哈希会和第一遍不同，release 跟着变。
 			name: "模板没有任何标签",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.Labels = nil
 				})
@@ -464,10 +464,10 @@ func TestDefaultIsIdempotent(t *testing.T) {
 		},
 		{
 			name: "模板已有 readinessGate 和 preStop",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.Spec.ReadinessGates = []corev1.PodReadinessGate{
-						{ConditionType: modelrolloutv1alpha1.ProbePassedCondition},
+						{ConditionType: modelcanaryv1alpha1.ProbePassedCondition},
 					}
 					tmpl.Spec.Containers[0].Lifecycle = &corev1.Lifecycle{
 						PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"/bin/true"}}},
@@ -482,7 +482,7 @@ func TestDefaultIsIdempotent(t *testing.T) {
 			obj := validRollout(t)
 			c.edit(t, obj)
 
-			defaulter := &ModelRolloutDefaulter{}
+			defaulter := &ModelCanaryDefaulter{}
 			if err := defaulter.Default(context.Background(), obj); err != nil {
 				t.Fatalf("第一次 Default() 返回错误: %v", err)
 			}
@@ -510,7 +510,7 @@ func TestDefaultIsIdempotentAcrossReserialization(t *testing.T) {
 		tmpl.Spec.NodeName = "node-a"
 	})
 
-	defaulter := &ModelRolloutDefaulter{}
+	defaulter := &ModelCanaryDefaulter{}
 	if err := defaulter.Default(context.Background(), obj); err != nil {
 		t.Fatalf("第一次 Default() 返回错误: %v", err)
 	}
@@ -547,7 +547,7 @@ func TestDefaultSkipsBadTemplate(t *testing.T) {
 			obj.Spec.Template = c.template
 			before := obj.Spec.Template.Raw
 
-			if err := (&ModelRolloutDefaulter{}).Default(context.Background(), obj); err != nil {
+			if err := (&ModelCanaryDefaulter{}).Default(context.Background(), obj); err != nil {
 				t.Fatalf("Default() 不该报错（拒绝留给 validating）: %v", err)
 			}
 			if !reflect.DeepEqual(before, obj.Spec.Template.Raw) {
@@ -567,7 +567,7 @@ func TestDefaultSkipsBadTemplate(t *testing.T) {
 func TestValidateCreate(t *testing.T) {
 	cases := []struct {
 		name    string
-		edit    func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout)
+		edit    func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary)
 		want    []string
 		wantNot []string
 	}{
@@ -579,70 +579,70 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 节点 B：replicas > 0 ----
 		{
 			name: "replicas 为 0 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Replicas = 0 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Replicas = 0 },
 			want: []string{"spec.replicas", "大于 0", ">= 1"},
 		},
 		{
 			name: "replicas 为负数时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Replicas = -1 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Replicas = -1 },
 			want: []string{"spec.replicas", "大于 0"},
 		},
 		{
 			name: "replicas 为 1 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Replicas = 1 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Replicas = 1 },
 		},
 
 		// ---- 节点 C：revision 是 digest 格式 ----
 		{
 			name: "revision 是 tag 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Revision = "v1.0.0" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Revision = "v1.0.0" },
 			want: []string{"spec.revision", "digest", "tag"},
 		},
 		{
 			name: "revision 缺 sha256: 前缀时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = strings.Repeat("a", 64)
 			},
 			want: []string{"spec.revision", "digest"},
 		},
 		{
 			name: "revision 只有 63 位时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "sha256:" + strings.Repeat("a", 63)
 			},
 			want: []string{"spec.revision", "64"},
 		},
 		{
 			name: "revision 有 65 位时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "sha256:" + strings.Repeat("a", 65)
 			},
 			want: []string{"spec.revision"},
 		},
 		{
 			name: "revision 含非十六进制字符时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "sha256:" + strings.Repeat("a", 63) + "z"
 			},
 			want: []string{"spec.revision"},
 		},
 		{
 			name: "revision 算法不是 sha256 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "sha512:" + strings.Repeat("a", 64)
 			},
 			want: []string{"spec.revision"},
 		},
 		{
 			name: "revision 用大写十六进制时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "sha256:" + strings.Repeat("A", 64)
 			},
 			want: []string{"spec.revision"},
 		},
 		{
 			name: "revision 是合法 digest 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "sha256:" + strings.Repeat("0", 64)
 			},
 		},
@@ -650,23 +650,23 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 节点 D：modelMemoryBytes > 0 ----
 		{
 			name: "modelMemoryBytes 为 0 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ModelMemoryBytes = 0 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ModelMemoryBytes = 0 },
 			want: []string{"spec.modelMemoryBytes", "大于 0"},
 		},
 		{
 			name: "modelMemoryBytes 为负数时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ModelMemoryBytes = -1 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ModelMemoryBytes = -1 },
 			want: []string{"spec.modelMemoryBytes", "大于 0"},
 		},
 		{
 			name: "modelMemoryBytes 为正数时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ModelMemoryBytes = 1 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ModelMemoryBytes = 1 },
 		},
 
 		// ---- 节点 E：rollbackReplicas <= replicas ----
 		{
 			name: "rollbackReplicas 大于 replicas 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 2
 				obj.Spec.RollbackReplicas = 3
 			},
@@ -674,52 +674,52 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "rollbackReplicas 等于 replicas 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 2
 				obj.Spec.RollbackReplicas = 2
 			},
 		},
 		{
 			name: "rollbackReplicas 为 0 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.RollbackReplicas = 0 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.RollbackReplicas = 0 },
 		},
 
 		// ---- 节点 G：capacityPolicy 枚举 ----
 		{
 			name: "capacityPolicy 非法时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.CapacityPolicy = "drop" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.CapacityPolicy = "drop" },
 			want: []string{"spec.capacityPolicy", "fail", "scale-in-first"},
 		},
 		{
 			name: "capacityPolicy 为空时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.CapacityPolicy = "" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.CapacityPolicy = "" },
 			want: []string{"spec.capacityPolicy"},
 		},
 		{
 			name: "capacityPolicy 为 scale-in-first 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.CapacityPolicy = modelrolloutv1alpha1.CapacityPolicyScaleInFirst
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
+				obj.Spec.CapacityPolicy = modelcanaryv1alpha1.CapacityPolicyScaleInFirst
 			},
 		},
 
 		// ---- 节点 H：template 可解析且没有 ownerReference ----
 		{
 			name: "模板为空时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Template = runtime.RawExtension{}
 			},
 			want: []string{"spec.template", "PodTemplateSpec"},
 		},
 		{
 			name: "模板不是合法 JSON 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Template = runtime.RawExtension{Raw: []byte(`{"spec":`)}
 			},
 			want: []string{"spec.template", "PodTemplateSpec"},
 		},
 		{
 			name: "模板带 ownerReference 时拒绝",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.OwnerReferences = []metav1.OwnerReference{{
 						APIVersion: "apps/v1",
@@ -735,7 +735,7 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 节点 H1：端口与 GPU ----
 		{
 			name: "没有容器声明 servicePort 时拒绝",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.Spec.Containers[0].Ports = []corev1.ContainerPort{{Name: "http", ContainerPort: 9090}}
 				})
@@ -744,30 +744,30 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "servicePort 改了但模板没跟着改时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ServicePort = 8001 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ServicePort = 8001 },
 			want: []string{"spec.servicePort", "8001"},
 		},
 		{
 			name: "GPU 合计为 2 时拒绝",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
-					tmpl.Spec.Containers[0].Resources.Limits[corev1.ResourceName(modelrolloutv1alpha1.ResourceNvidiaGPU)] = resource.MustParse("2")
+					tmpl.Spec.Containers[0].Resources.Limits[corev1.ResourceName(modelcanaryv1alpha1.ResourceNvidiaGPU)] = resource.MustParse("2")
 				})
 			},
 			want: []string{"nvidia.com/gpu", "等于 1", "2"},
 		},
 		{
 			name: "未声明 GPU 时拒绝",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
-					delete(tmpl.Spec.Containers[0].Resources.Limits, corev1.ResourceName(modelrolloutv1alpha1.ResourceNvidiaGPU))
+					delete(tmpl.Spec.Containers[0].Resources.Limits, corev1.ResourceName(modelcanaryv1alpha1.ResourceNvidiaGPU))
 				})
 			},
 			want: []string{"nvidia.com/gpu", "等于 1", "0"},
 		},
 		{
 			name: "两个容器各申请 1 张卡时拒绝",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					second := testContainer()
 					second.Name = "server-2"
@@ -778,7 +778,7 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "端口和唯一的卡分别在不同容器时放行",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					sidecar := corev1.Container{Name: "sidecar", Image: "busybox:1.36"}
 					tmpl.Spec.Containers = []corev1.Container{sidecar, testContainer()}
@@ -789,35 +789,35 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 节点 J：conflictPolicy 枚举（流程图里排在容器检查之后） ----
 		{
 			name: "conflictPolicy 非法时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ConflictPolicy = "ignore" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ConflictPolicy = "ignore" },
 			want: []string{"spec.conflictPolicy", "abort", "reject"},
 		},
 		{
 			name: "conflictPolicy 为空时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ConflictPolicy = "" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ConflictPolicy = "" },
 			want: []string{"spec.conflictPolicy"},
 		},
 		{
 			name: "conflictPolicy 为 reject 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.ConflictPolicy = modelrolloutv1alpha1.ConflictPolicyReject
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
+				obj.Spec.ConflictPolicy = modelcanaryv1alpha1.ConflictPolicyReject
 			},
 		},
 
 		// ---- 节点 J3：analysis.duration >= 90 ----
 		{
 			name: "analysis.duration 小于 90 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Duration = 89 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Analysis.Duration = 89 },
 			want: []string{"spec.analysis.duration", "90", "3 个点"},
 		},
 		{
 			name: "analysis.duration 为 0 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Duration = 0 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Analysis.Duration = 0 },
 			want: []string{"spec.analysis.duration", "90"},
 		},
 		{
 			name: "analysis.duration 等于 90 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Duration = 90 },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Analysis.Duration = 90 },
 		},
 
 		// ---- 节点 J4：warmupPrompts 与 warmupCount 必须一起看 ----
@@ -827,7 +827,7 @@ func TestValidateCreate(t *testing.T) {
 		//   []string{}（空） -> 用户明确要「没有 prompt」，配 count>0 无意义，拒
 		{
 			name: "warmupPrompts 显式空列表且 warmupCount 大于 0 时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				// 必须用非 nil 的空列表：nil 表示「没写」，会用内置 prompt，是合法的默认场景。
 				obj.Spec.WarmupPrompts = []string{}
 				obj.Spec.WarmupCount = int32Ptr(20)
@@ -836,21 +836,21 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "warmupPrompts 没写（nil）时用内置 prompt，必须放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.WarmupPrompts = nil
 				obj.Spec.WarmupCount = int32Ptr(20)
 			},
 		},
 		{
 			name: "warmupPrompts 为空但 warmupCount 为 0 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.WarmupPrompts = []string{}
 				obj.Spec.WarmupCount = int32Ptr(0)
 			},
 		},
 		{
 			name: "warmupPrompts 非空且 warmupCount 为 0 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.WarmupCount = int32Ptr(0)
 			},
 		},
@@ -858,32 +858,32 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 节点 J5：readinessPath 枚举 ----
 		{
 			name: "readinessPath 非法时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ReadinessPath = "/healthz" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ReadinessPath = "/healthz" },
 			want: []string{"spec.readinessPath", "/v1/chat/completions", "/v1/completions"},
 		},
 		{
 			name: "readinessPath 带尾斜杠时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.ReadinessPath = modelrolloutv1alpha1.ReadinessPathCompletions + "/"
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
+				obj.Spec.ReadinessPath = modelcanaryv1alpha1.ReadinessPathCompletions + "/"
 			},
 			want: []string{"spec.readinessPath"},
 		},
 		{
 			name: "readinessPath 为空时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.ReadinessPath = "" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.ReadinessPath = "" },
 			want: []string{"spec.readinessPath"},
 		},
 		{
 			name: "readinessPath 为 /v1/completions 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.ReadinessPath = modelrolloutv1alpha1.ReadinessPathCompletions
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
+				obj.Spec.ReadinessPath = modelcanaryv1alpha1.ReadinessPathCompletions
 			},
 		},
 
 		// ---- 节点 J6：deployDeadlineSeconds >= loadTimeoutSeconds + 300 ----
 		{
 			name: "deployDeadlineSeconds 不够时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.LoadTimeoutSeconds = 1200
 				obj.Spec.DeployDeadlineSeconds = 1499
 			},
@@ -891,7 +891,7 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "loadTimeoutSeconds 变大后 deployDeadlineSeconds 不够时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.LoadTimeoutSeconds = 1800
 				obj.Spec.DeployDeadlineSeconds = 1800
 			},
@@ -899,7 +899,7 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "deployDeadlineSeconds 正好等于下限时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.LoadTimeoutSeconds = 1200
 				obj.Spec.DeployDeadlineSeconds = 1500
 			},
@@ -908,7 +908,7 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 拒绝链顺序（流程图自上而下，报第一条） ----
 		{
 			name: "先报 replicas 再报 revision 和 modelMemoryBytes",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 0
 				obj.Spec.Revision = "v1.0.0"
 				obj.Spec.ModelMemoryBytes = 0
@@ -918,7 +918,7 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "replicas 合法后先报 revision 再报 modelMemoryBytes",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "v1.0.0"
 				obj.Spec.ModelMemoryBytes = 0
 			},
@@ -927,7 +927,7 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "先报 modelMemoryBytes 再报 rollbackReplicas",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.ModelMemoryBytes = 0
 				obj.Spec.RollbackReplicas = 9
 			},
@@ -936,7 +936,7 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "先报 capacityPolicy 再报模板 ownerReference",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.CapacityPolicy = "drop"
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "x", UID: "u"}}
@@ -949,7 +949,7 @@ func TestValidateCreate(t *testing.T) {
 			// 流程图里 conflictPolicy（节点 J）排在 H1 的端口/GPU 检查之后，
 			// 所以同时违反两者时要先报容器的问题。
 			name: "先报容器端口再报 conflictPolicy（按流程图顺序）",
-			edit: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.ConflictPolicy = "ignore"
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.Spec.Containers[0].Ports = nil
@@ -960,7 +960,7 @@ func TestValidateCreate(t *testing.T) {
 		},
 		{
 			name: "先报 warmupPrompts 再报 readinessPath",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				// 显式空列表才会在 J4 被拒（nil 是合法的默认场景，会用内置 prompt）。
 				obj.Spec.WarmupPrompts = []string{}
 				obj.Spec.ReadinessPath = "/healthz"
@@ -972,37 +972,37 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 节点 K1：runtime.protocol 只能是 openai ----
 		{
 			name: "runtime.protocol 留空时放行（按 openai 处理）",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Runtime.Protocol = "" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Runtime.Protocol = "" },
 		},
 		{
 			name: "runtime.protocol 为 openai 时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Spec.Runtime.Protocol = modelrolloutv1alpha1.ProtocolOpenAI
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
+				obj.Spec.Runtime.Protocol = modelcanaryv1alpha1.ProtocolOpenAI
 			},
 		},
 		{
 			name: "runtime.protocol 写成引擎名时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Runtime.Protocol = "vllm" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Runtime.Protocol = "vllm" },
 			want: []string{"spec.runtime.protocol", "openai", "按接口行为"},
 		},
 
 		// ---- 节点 K2：runtime.authSecretRef 必须是合法 Secret 名 ----
 		{
 			name: "authSecretRef 是合法名字时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Runtime.AuthSecretRef = "qwen-token"
 			},
 		},
 		{
 			name: "authSecretRef 带斜杠时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Runtime.AuthSecretRef = "other-ns/qwen-token"
 			},
 			want: []string{"spec.runtime.authSecretRef", "不是合法的 Secret 名"},
 		},
 		{
 			name: "authSecretRef 带大写字母时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Runtime.AuthSecretRef = "QwenToken"
 			},
 			want: []string{"spec.runtime.authSecretRef"},
@@ -1011,41 +1011,41 @@ func TestValidateCreate(t *testing.T) {
 		// ---- 节点 K3：analysis.endpoint 的三种合法写法 ----
 		{
 			name: "endpoint 留空时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Endpoint = "" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Analysis.Endpoint = "" },
 		},
 		{
 			name: "endpoint 只写路径时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Analysis.Endpoint = "/custom-metrics"
 			},
 		},
 		{
 			name: "endpoint 只写端口时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) { obj.Spec.Analysis.Endpoint = "8081" },
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) { obj.Spec.Analysis.Endpoint = "8081" },
 		},
 		{
 			name: "endpoint 写端口加路径时放行",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Analysis.Endpoint = "8081/metrics"
 			},
 		},
 		{
 			name: "endpoint 端口越界时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Analysis.Endpoint = "70000"
 			},
 			want: []string{"analysis.endpoint", "65535"},
 		},
 		{
 			name: "endpoint 不以端口或斜杠开头时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Analysis.Endpoint = "metrics"
 			},
 			want: []string{"analysis.endpoint"},
 		},
 		{
 			name: "endpoint 只有斜杠时拒绝",
-			edit: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			edit: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Analysis.Endpoint = "/"
 			},
 			want: []string{"analysis.endpoint"},
@@ -1058,7 +1058,7 @@ func TestValidateCreate(t *testing.T) {
 			if c.edit != nil {
 				c.edit(t, obj)
 			}
-			_, err := (&ModelRolloutValidator{}).ValidateCreate(context.Background(), obj)
+			_, err := (&ModelCanaryValidator{}).ValidateCreate(context.Background(), obj)
 			checkGenerate(t, err, c.want, c.wantNot)
 		})
 	}
@@ -1071,15 +1071,15 @@ func TestValidateCreate(t *testing.T) {
 func TestValidateUpdate(t *testing.T) {
 	cases := []struct {
 		name    string
-		editOld func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout)
-		editNew func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout)
+		editOld func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary)
+		editNew func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary)
 		want    []string
 		wantNot []string
 	}{
 		{
 			name: "spec 没变、只加 finalizer 时放行",
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
-				obj.Finalizers = append(obj.Finalizers, modelrolloutv1alpha1.Finalizer)
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
+				obj.Finalizers = append(obj.Finalizers, modelcanaryv1alpha1.Finalizer)
 				obj.Labels = map[string]string{"touched": "yes"}
 			},
 		},
@@ -1087,11 +1087,11 @@ func TestValidateUpdate(t *testing.T) {
 			// 这一条是 8.3 里点名的坑：删除中的 CR 摘 finalizer 时 spec 还是老样子，
 			// 哪怕这份 spec 按现在的规则已经非法，也必须放行，否则对象永远出不了 Terminating。
 			name: "spec 没变但已经非法时仍然放行（不卡 Terminating）",
-			editOld: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editOld: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 0
 				obj.Spec.Revision = "v1.0.0"
 			},
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 0
 				obj.Spec.Revision = "v1.0.0"
 				obj.Finalizers = nil
@@ -1099,17 +1099,17 @@ func TestValidateUpdate(t *testing.T) {
 		},
 		{
 			name: "spec 没变、只是模板 JSON 的字段顺序不同时放行",
-			editOld: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editOld: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 0
 				obj.Spec.Template = reorderedTemplateRaw(t, templateOf(t, obj))
 			},
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 0
 			},
 		},
 		{
 			name: "DeletionTimestamp 非空时放行，即使 spec 变了",
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				now := metav1.Now()
 				obj.DeletionTimestamp = &now
 				obj.Spec.Replicas = 0
@@ -1117,13 +1117,13 @@ func TestValidateUpdate(t *testing.T) {
 		},
 		{
 			name: "spec 变了且合法时放行",
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Replicas = 3
 			},
 		},
 		{
 			name: "只改 template 时放行（新模板合法）",
-			editNew: func(t *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(t *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				editTemplate(t, obj, func(tmpl *corev1.PodTemplateSpec) {
 					tmpl.Spec.Containers[0].Image = "vllm/vllm-openai:v2"
 				})
@@ -1131,28 +1131,28 @@ func TestValidateUpdate(t *testing.T) {
 		},
 		{
 			name: "modelMemoryBytes 改了时拒绝（D37 不可变）",
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.ModelMemoryBytes = 40 << 30
 			},
 			want: []string{"spec.modelMemoryBytes", "不可变", "删除"},
 		},
 		{
 			name: "modelMemoryBytes 改了且新值非法时先报大于 0",
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.ModelMemoryBytes = 0
 			},
 			want: []string{"spec.modelMemoryBytes", "大于 0"},
 		},
 		{
 			name: "spec 变了且违反拒绝链时拒绝",
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.Revision = "v1.0.0"
 			},
 			want: []string{"spec.revision", "digest"},
 		},
 		{
 			name: "只改 replicas 且超范围时拒绝",
-			editNew: func(_ *testing.T, obj *modelrolloutv1alpha1.ModelRollout) {
+			editNew: func(_ *testing.T, obj *modelcanaryv1alpha1.ModelCanary) {
 				obj.Spec.RollbackReplicas = 5
 			},
 			want: []string{"spec.rollbackReplicas"},
@@ -1169,7 +1169,7 @@ func TestValidateUpdate(t *testing.T) {
 			if c.editNew != nil {
 				c.editNew(t, newObj)
 			}
-			_, err := (&ModelRolloutValidator{}).ValidateUpdate(context.Background(), oldObj, newObj)
+			_, err := (&ModelCanaryValidator{}).ValidateUpdate(context.Background(), oldObj, newObj)
 			checkGenerate(t, err, c.want, c.wantNot)
 		})
 	}
@@ -1179,7 +1179,7 @@ func TestValidateUpdate(t *testing.T) {
 func TestValidateDelete(t *testing.T) {
 	obj := validRollout(t)
 	obj.Spec.Replicas = 0 // 故意弄成非法，删除也不该拦
-	if _, err := (&ModelRolloutValidator{}).ValidateDelete(context.Background(), obj); err != nil {
+	if _, err := (&ModelCanaryValidator{}).ValidateDelete(context.Background(), obj); err != nil {
 		t.Fatalf("删除不该被拒绝: %v", err)
 	}
 }

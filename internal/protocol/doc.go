@@ -26,7 +26,7 @@ limitations under the License.
 //   - 不写 status、不改 spec、不建 Pod、不决定阶段推进——那些是 controller 的事。
 //   - 不做判定。返回的是一组观测，判「这次算不算就绪」「要不要回滚」由 probe / analyze
 //     和状态机决定。协议层一旦开始判定，换个引擎就得改动控制流，适配就白做了。
-//   - 不读 CR 结构。入参是已经解析好的 Request / 地址，不是 ModelRolloutSpec。
+//   - 不读 CR 结构。入参是已经解析好的 Request / 地址，不是 ModelCanarySpec。
 //     这条是刻意的：协议层不应该知道 spec 长什么样，否则 v1alpha2 改字段时会连带改这里。
 //
 // 支持的引擎按**接口行为**判断，不按引擎名判断（vLLM、SGLang、TGI 只要符合

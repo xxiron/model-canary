@@ -35,9 +35,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/protocol"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/protocol"
 )
 
 const (
@@ -338,7 +338,7 @@ func TestNewPodWithoutBaselineDiscardsPoint(t *testing.T) {
 }
 
 // TestInterleavedRolloutsKeepIndependentBaselines：Analyzer1 是 Reconciler 里的单例，
-// 两个 ModelRollout 的采样点会交替出现；采样 A 不能把 B 的差分基线冲掉。
+// 两个 ModelCanary 的采样点会交替出现；采样 A 不能把 B 的差分基线冲掉。
 func TestInterleavedRolloutsKeepIndependentBaselines(t *testing.T) {
 	fm := newFakeMetrics()
 	pa := testPod("a", "10.0.0.1")

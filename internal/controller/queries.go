@@ -26,14 +26,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/capacity"
-	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/capacity"
+	"github.com/xxiron/model-canary/internal/pod"
 )
 
 // 本文件放 Reconciler 各阶段共用的查询与工具函数。
 //
-// 一条贯穿全文件的原则：**列表一律带 model-rollout/name 标签过滤**（详细设计 2.3、5.1）。
+// 一条贯穿全文件的原则：**列表一律带 model-canary/name 标签过滤**（详细设计 2.3、5.1）。
 // 不用 ownerReference 过滤，因为容量计算要统计所有带这个标签的 Pod；
 // 也不用 Pod 名做键，因为 Pod 名每次重建都变。
 
@@ -49,7 +49,7 @@ import (
 //   - 回滚分支判成「旧 Pod 已被删」→ 走错分支（去重建本该还在的旧版本）。
 //
 // 一次 API 抖动就能同时触发上面三条，所以这里必须 fail-closed。
-func (r *Reconciler) listPods(ctx context.Context, cr *v1alpha1.ModelRollout) (*corev1.PodList, error) {
+func (r *Reconciler) listPods(ctx context.Context, cr *v1alpha1.ModelCanary) (*corev1.PodList, error) {
 	pods := &corev1.PodList{}
 	if err := r.List(ctx, pods,
 		client.InNamespace(cr.Namespace),
@@ -102,7 +102,7 @@ func restartCountOf(p *corev1.Pod) int32 {
 //
 // 快照缺失时退一步：restartCount 为 0 等价于「还没观察到任何重启」，可以算作未涨；
 // 非 0 时没有基线算不出速率，保守地不当作加载窗口——Pod 反复重启不算进展。
-func restartUnchanged(cr *v1alpha1.ModelRollout, p *corev1.Pod) bool {
+func restartUnchanged(cr *v1alpha1.ModelCanary, p *corev1.Pod) bool {
 	restarts := restartCountOf(p)
 	slot, ok := pod.SlotOf(p)
 	if !ok {
@@ -117,7 +117,7 @@ func restartUnchanged(cr *v1alpha1.ModelRollout, p *corev1.Pod) bool {
 
 // targetRelease 取本轮观察加载窗口的 release：
 // activeRelease（本次发布）优先，status 还没写时退到 stableRelease，再退到 spec 对应的 release。
-func targetRelease(cr *v1alpha1.ModelRollout) string {
+func targetRelease(cr *v1alpha1.ModelCanary) string {
 	if cr.Status.ActiveRelease != "" {
 		return cr.Status.ActiveRelease
 	}
@@ -141,7 +141,7 @@ func targetRelease(cr *v1alpha1.ModelRollout) string {
 // loadTimeoutSeconds」就算本轮有进展，不判超时。
 func (r *Reconciler) anyPodStillLoading(
 	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
+	cr *v1alpha1.ModelCanary,
 	now time.Time,
 ) bool {
 	release := targetRelease(cr)
@@ -256,7 +256,7 @@ func (r *Reconciler) capacityNodes(ctx context.Context) ([]capacity.NodeCandidat
 // occupants 把本 CR 的 Pod 转成容量计算的占用清单（详细设计 5.1）。
 //
 // 两条口径：
-//   - 所有带 model-rollout/name 标签的 Pod 都算，包括 terminating 的；
+//   - 所有带 model-canary/name 标签的 Pod 都算，包括 terminating 的；
 //   - 只有申请了 nvidia.com/gpu 的 Pod 才占卡位，没申请的只计字节。
 func (r *Reconciler) occupants(pods *corev1.PodList) []capacity.Occupant {
 	out := make([]capacity.Occupant, 0, len(pods.Items))
@@ -317,7 +317,7 @@ func requestsGPU(p *corev1.Pod) bool {
 //
 // 注意它和 SpecFingerprint 必须同口径，只是数据来源不同（历史快照 vs 当前 spec）。
 func stableFingerprint(revision string, raw *runtime.RawExtension) (string, error) {
-	spec := v1alpha1.ModelRolloutSpec{Revision: revision}
+	spec := v1alpha1.ModelCanarySpec{Revision: revision}
 	if raw != nil {
 		spec.Template = *raw
 	}

@@ -9,7 +9,7 @@ metadata:
   namespace: kube-system
   labels:
     app.kubernetes.io/name: fake-gpu-plugin
-    app.kubernetes.io/part-of: model-rollout-e2e
+    app.kubernetes.io/part-of: model-canary-e2e
 spec:
   selector:
     matchLabels:
@@ -23,7 +23,7 @@ spec:
         - operator: Exists
       containers:
         - name: fake-gpu
-          image: model-rollout/fake-gpu:1
+          image: model-canary/fake-gpu:1
           imagePullPolicy: IfNotPresent
           env:
             - name: FAKE_GPU_COUNT

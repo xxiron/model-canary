@@ -60,9 +60,9 @@ rules:
   - list
   - watch
 - apiGroups:
-  - modelrollout.model-rollout.io
+  - modelcanary.model-canary.io
   resources:
-  - modelrollouts
+  - modelcanaries
   verbs:
   - create
   - delete
@@ -72,15 +72,15 @@ rules:
   - update
   - watch
 - apiGroups:
-  - modelrollout.model-rollout.io
+  - modelcanary.model-canary.io
   resources:
-  - modelrollouts/finalizers
+  - modelcanaries/finalizers
   verbs:
   - update
 - apiGroups:
-  - modelrollout.model-rollout.io
+  - modelcanary.model-canary.io
   resources:
-  - modelrollouts/status
+  - modelcanaries/status
   verbs:
   - get
   - patch

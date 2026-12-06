@@ -46,13 +46,13 @@ func (s Slot) String() string {
 //   - Release 是部署单元，回答「哪个模型配哪套模板」，公式为
 //     sha256(revision 完整 digest + template-hash) 的前 12 位。
 type ModelRevision struct {
-	// Digest 是完整的权重 digest（不接 tag），写进 model-rollout/revision-full 注解。
+	// Digest 是完整的权重 digest（不接 tag），写进 model-canary/revision-full 注解。
 	Digest string `json:"digest"`
-	// ShortHash 是 Digest 的前 12 位，只写在 model-rollout/revision 标签上，仅用于展示。
+	// ShortHash 是 Digest 的前 12 位，只写在 model-canary/revision 标签上，仅用于展示。
 	ShortHash string `json:"shortHash"`
-	// Release 是部署单元短哈希，写进 model-rollout/release 标签。
+	// Release 是部署单元短哈希，写进 model-canary/release 标签。
 	Release string `json:"release"`
-	// TemplateHash 是 template 规范化 JSON 的 sha256 全值，写进 model-rollout/template-hash 注解。
+	// TemplateHash 是 template 规范化 JSON 的 sha256 全值，写进 model-canary/template-hash 注解。
 	TemplateHash string `json:"templateHash"`
 }
 

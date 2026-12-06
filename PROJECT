@@ -3,20 +3,20 @@
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
 cliVersion: 4.16.0
-domain: model-rollout.io
+domain: model-canary.io
 layout:
 - go.kubebuilder.io/v4
-projectName: model-rollout
-repo: github.com/xxiron/model-rollout
+projectName: model-canary
+repo: github.com/xxiron/model-canary
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: model-rollout.io
-  group: modelrollout
-  kind: ModelRollout
-  path: github.com/xxiron/model-rollout/api/v1alpha1
+  domain: model-canary.io
+  group: modelcanary
+  kind: ModelCanary
+  path: github.com/xxiron/model-canary/api/v1alpha1
   version: v1alpha1
   webhooks:
     defaulting: true

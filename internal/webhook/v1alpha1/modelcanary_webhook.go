@@ -30,19 +30,19 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/pod"
+	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/pod"
 )
 
 // nolint:unused
 // log is for logging in this package.
-var modelrolloutlog = logf.Log.WithName("modelrollout-resource")
+var modelcanarylog = logf.Log.WithName("modelcanary-resource")
 
-// SetupModelRolloutWebhookWithManager registers the webhook for ModelRollout in the manager.
-func SetupModelRolloutWebhookWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewWebhookManagedBy(mgr, &modelrolloutv1alpha1.ModelRollout{}).
-		WithValidator(&ModelRolloutValidator{}).
-		WithDefaulter(&ModelRolloutDefaulter{}).
+// SetupModelCanaryWebhookWithManager registers the webhook for ModelCanary in the manager.
+func SetupModelCanaryWebhookWithManager(mgr ctrl.Manager) error {
+	return ctrl.NewWebhookManagedBy(mgr, &modelcanaryv1alpha1.ModelCanary{}).
+		WithValidator(&ModelCanaryValidator{}).
+		WithDefaulter(&ModelCanaryDefaulter{}).
 		Complete()
 }
 
@@ -64,44 +64,44 @@ var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // managedLabelKeys 是控制器独占的三个标签（详细设计 2.3），用户写的值会被强制覆盖。
 var managedLabelKeys = []string{
-	modelrolloutv1alpha1.LabelName,
-	modelrolloutv1alpha1.LabelRevision,
-	modelrolloutv1alpha1.LabelRelease,
+	modelcanaryv1alpha1.LabelName,
+	modelcanaryv1alpha1.LabelRevision,
+	modelcanaryv1alpha1.LabelRelease,
 }
 
 // mutating 的 rules 只覆盖主资源的 create/update。删掉 delete 动词是有意的：
 // 删除中要能改 finalizer，status 子资源也必须排除（详细设计 8.3）。
 //
-// +kubebuilder:webhook:path=/mutate-modelrollout-model-rollout-io-v1alpha1-modelrollout,mutating=true,failurePolicy=fail,sideEffects=None,groups=modelrollout.model-rollout.io,resources=modelrollouts,verbs=create;update,versions=v1alpha1,name=mmodelrollout-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/mutate-modelcanary-model-canary-io-v1alpha1-modelcanary,mutating=true,failurePolicy=fail,sideEffects=None,groups=modelcanary.model-canary.io,resources=modelcanaries,verbs=create;update,versions=v1alpha1,name=mmodelcanary-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// ModelRolloutDefaulter 负责清洗 spec.template。
+// ModelCanaryDefaulter 负责清洗 spec.template。
 //
 // 顺序固定，结果会落盘，所以 spec 指纹只对落盘后的对象算一次，stableTemplateHash 比对才对得上。
 // 默认值不在这里填（详细设计 2.2 末段：默认值全部写在 CRD schema）。
-type ModelRolloutDefaulter struct{}
+type ModelCanaryDefaulter struct{}
 
-// Default implements admission.Defaulter so a webhook will be registered for the Kind ModelRollout.
+// Default implements admission.Defaulter so a webhook will be registered for the Kind ModelCanary.
 //
 // 做详细设计 8.3 末段的四项清洗，全部落盘：
 //  1. 强制覆盖 name / revision / release 三个标签，用户的其它 labels/annotations 保留；
-//  2. 注入 readinessGates 声明 model-rollout/ProbePassed（模板里已有 probe 就保留，没有不加）；
+//  2. 注入 readinessGates 声明 model-canary/ProbePassed（模板里已有 probe 就保留，没有不加）；
 //  3. 清掉 nodeName，restartPolicy 改 Always；
 //  4. terminationGracePeriodSeconds 填 120，注入 preStop。
 //
 // 清洗顺序就是上面 1 到 4 的顺序：先动模板内容（3、4），再算模板内容哈希，最后写标签（1）。
 // 第 2 步注不注入 gate 会改变模板内容，必须在算哈希之前做完，否则 release 会指向清洗前的模板。
-func (d *ModelRolloutDefaulter) Default(_ context.Context, obj *modelrolloutv1alpha1.ModelRollout) error {
-	modelrolloutlog.Info("Defaulting for ModelRollout", "name", obj.GetName())
+func (d *ModelCanaryDefaulter) Default(_ context.Context, obj *modelcanaryv1alpha1.ModelCanary) error {
+	modelcanarylog.Info("Defaulting for ModelCanary", "name", obj.GetName())
 
 	tmpl, err := obj.Spec.PodTemplate()
 	if err != nil || tmpl == nil {
 		// 解析不了就不在这里拒绝：拒绝是 validating 的职责（详细设计 8.3 开头「职责不能混」），
 		// 那边会用带字段路径的文案拒掉。这里只保证不清洗，不返回错误。
 		if err != nil {
-			modelrolloutlog.Info("跳过清洗：spec.template 不是合法的 PodTemplateSpec",
+			modelcanarylog.Info("跳过清洗：spec.template 不是合法的 PodTemplateSpec",
 				"name", obj.GetName(), "err", err.Error())
 		} else {
-			modelrolloutlog.Info("跳过清洗：spec.template 为空", "name", obj.GetName())
+			modelcanarylog.Info("跳过清洗：spec.template 为空", "name", obj.GetName())
 		}
 		return nil
 	}
@@ -113,21 +113,21 @@ func (d *ModelRolloutDefaulter) Default(_ context.Context, obj *modelrolloutv1al
 	if tmpl.Labels == nil {
 		tmpl.Labels = make(map[string]string, len(managedLabelKeys))
 	}
-	tmpl.Labels[modelrolloutv1alpha1.LabelName] = obj.GetName()
-	tmpl.Labels[modelrolloutv1alpha1.LabelRevision] = pod.RevisionShortHash(obj.Spec.Revision)
+	tmpl.Labels[modelcanaryv1alpha1.LabelName] = obj.GetName()
+	tmpl.Labels[modelcanaryv1alpha1.LabelRevision] = pod.RevisionShortHash(obj.Spec.Revision)
 
 	// 1 的后半：release 要模板内容哈希，哈希只算一次，算的是清洗后的模板。
 	// 这里按 spec.revision 算，不用 status.stableRevision：此刻的意图是「发这个版本」（详细设计 2.3、8.3）。
 	tmplHash, err := templateContentHash(tmpl)
 	if err != nil {
-		return fmt.Errorf("清洗 ModelRollout %q 失败：算 template 内容哈希出错：%w", obj.GetName(), err)
+		return fmt.Errorf("清洗 ModelCanary %q 失败：算 template 内容哈希出错：%w", obj.GetName(), err)
 	}
-	tmpl.Labels[modelrolloutv1alpha1.LabelRelease] = pod.Release(obj.Spec.Revision, tmplHash)
+	tmpl.Labels[modelcanaryv1alpha1.LabelRelease] = pod.Release(obj.Spec.Revision, tmplHash)
 
 	// 落盘。用户其它 labels/annotations 原样带走，这里只改了受管标签和 PodSpec。
-	raw, err := modelrolloutv1alpha1.RawPodTemplateSpec(tmpl)
+	raw, err := modelcanaryv1alpha1.RawPodTemplateSpec(tmpl)
 	if err != nil {
-		return fmt.Errorf("清洗 ModelRollout %q 失败：写回 spec.template 出错：%w", obj.GetName(), err)
+		return fmt.Errorf("清洗 ModelCanary %q 失败：写回 spec.template 出错：%w", obj.GetName(), err)
 	}
 	obj.Spec.Template = *raw
 
@@ -149,7 +149,7 @@ func cleanPodSpec(spec *corev1.PodSpec) {
 	grace := terminationGracePeriodSeconds
 	spec.TerminationGracePeriodSeconds = &grace
 
-	// 2：readinessGates 声明 model-rollout/ProbePassed。
+	// 2：readinessGates 声明 model-canary/ProbePassed。
 	// 不注入的话 gate 根本不生效，Pod 会按常规探针判定 Ready，探测结论传不到 EndpointSlice（详细设计 8.3）。
 	ensureProbePassedGate(spec)
 
@@ -166,17 +166,17 @@ func cleanPodSpec(spec *corev1.PodSpec) {
 	}
 }
 
-// ensureProbePassedGate 保证 readinessGates 里有 model-rollout/ProbePassed，已有的其它 gate 保留。
+// ensureProbePassedGate 保证 readinessGates 里有 model-canary/ProbePassed，已有的其它 gate 保留。
 //
 // 不重复追加：mutating 每次 update 都会跑，重复追加会让模板内容每轮都变，指纹跟着漂。
 func ensureProbePassedGate(spec *corev1.PodSpec) {
 	for _, gate := range spec.ReadinessGates {
-		if gate.ConditionType == modelrolloutv1alpha1.ProbePassedCondition {
+		if gate.ConditionType == modelcanaryv1alpha1.ProbePassedCondition {
 			return
 		}
 	}
 	spec.ReadinessGates = append(spec.ReadinessGates, corev1.PodReadinessGate{
-		ConditionType: modelrolloutv1alpha1.ProbePassedCondition,
+		ConditionType: modelcanaryv1alpha1.ProbePassedCondition,
 	})
 }
 
@@ -211,25 +211,25 @@ func templateContentHash(tmpl *corev1.PodTemplateSpec) (string, error) {
 
 // validating 同样只拦 create/update，排除 status 子资源。failurePolicy 取 Fail（详细设计 8.3）。
 //
-// +kubebuilder:webhook:path=/validate-modelrollout-model-rollout-io-v1alpha1-modelrollout,mutating=false,failurePolicy=fail,sideEffects=None,groups=modelrollout.model-rollout.io,resources=modelrollouts,verbs=create;update,versions=v1alpha1,name=vmodelrollout-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-modelcanary-model-canary-io-v1alpha1-modelcanary,mutating=false,failurePolicy=fail,sideEffects=None,groups=modelcanary.model-canary.io,resources=modelcanaries,verbs=create;update,versions=v1alpha1,name=vmodelcanary-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// ModelRolloutValidator 只拒绝，不改字段（详细设计 8.3：拒绝写在 mutating 里报错会带上被改过的对象，用户看不懂）。
-type ModelRolloutValidator struct{}
+// ModelCanaryValidator 只拒绝，不改字段（详细设计 8.3：拒绝写在 mutating 里报错会带上被改过的对象，用户看不懂）。
+type ModelCanaryValidator struct{}
 
-// ValidateCreate implements admission.Validator so a webhook will be registered for the type ModelRollout.
-func (v *ModelRolloutValidator) ValidateCreate(_ context.Context, obj *modelrolloutv1alpha1.ModelRollout) (admission.Warnings, error) {
-	modelrolloutlog.Info("Validation for ModelRollout upon creation", "name", obj.GetName())
+// ValidateCreate implements admission.Validator so a webhook will be registered for the type ModelCanary.
+func (v *ModelCanaryValidator) ValidateCreate(_ context.Context, obj *modelcanaryv1alpha1.ModelCanary) (admission.Warnings, error) {
+	modelcanarylog.Info("Validation for ModelCanary upon creation", "name", obj.GetName())
 
 	return nil, validateSpec(obj, nil)
 }
 
-// ValidateUpdate implements admission.Validator so a webhook will be registered for the type ModelRollout.
+// ValidateUpdate implements admission.Validator so a webhook will be registered for the type ModelCanary.
 //
 // 两条必须处理的：
 //  1. spec 没有实质变化就直接放行。否则删除中的 CR 改 finalizer 会被拒，卡在 Terminating 出不去；
 //  2. modelMemoryBytes 不可变（D37），值变了要拒——写下去只能删 CR 重建。
-func (v *ModelRolloutValidator) ValidateUpdate(_ context.Context, oldObj, newObj *modelrolloutv1alpha1.ModelRollout) (admission.Warnings, error) {
-	modelrolloutlog.Info("Validation for ModelRollout upon update", "name", newObj.GetName())
+func (v *ModelCanaryValidator) ValidateUpdate(_ context.Context, oldObj, newObj *modelcanaryv1alpha1.ModelCanary) (admission.Warnings, error) {
+	modelcanarylog.Info("Validation for ModelCanary upon update", "name", newObj.GetName())
 
 	// 删除中一律放行：这时 update 只可能是在摘 finalizer 或控制器在收尾，拦住它对象永远删不掉。
 	if newObj.DeletionTimestamp != nil {
@@ -245,11 +245,11 @@ func (v *ModelRolloutValidator) ValidateUpdate(_ context.Context, oldObj, newObj
 	return nil, validateSpec(newObj, &oldObj.Spec)
 }
 
-// ValidateDelete implements admission.Validator so a webhook will be registered for the type ModelRollout.
+// ValidateDelete implements admission.Validator so a webhook will be registered for the type ModelCanary.
 //
 // 删除不做校验：rules 里也没有 delete 动词（只有 create/update），这个方法是占位。
-func (v *ModelRolloutValidator) ValidateDelete(_ context.Context, obj *modelrolloutv1alpha1.ModelRollout) (admission.Warnings, error) {
-	modelrolloutlog.Info("Validation for ModelRollout upon deletion", "name", obj.GetName())
+func (v *ModelCanaryValidator) ValidateDelete(_ context.Context, obj *modelcanaryv1alpha1.ModelCanary) (admission.Warnings, error) {
+	modelcanarylog.Info("Validation for ModelCanary upon deletion", "name", obj.GetName())
 
 	return nil, nil
 }
@@ -260,7 +260,7 @@ func (v *ModelRolloutValidator) ValidateDelete(_ context.Context, obj *modelroll
 // 注释里的「节点 X」对应 8.3 流程图上的判定节点。old 为 nil 表示创建。
 //
 // 它自己不改任何字段：清洗已经由 mutating 落盘（详细设计 8.3「职责不能混」）。
-func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alpha1.ModelRolloutSpec) error {
+func validateSpec(obj *modelcanaryv1alpha1.ModelCanary, old *modelcanaryv1alpha1.ModelCanarySpec) error {
 	spec := &obj.Spec
 	name := obj.GetName()
 
@@ -293,7 +293,7 @@ func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alp
 	// 节点 G：capacityPolicy 在枚举内（详细设计 2.2）。
 	if !validCapacityPolicy(spec.CapacityPolicy) {
 		return deny(name, "spec.capacityPolicy=%q 不是合法取值，只能是 %q（容量不足就失败）或 %q（先缩旧版本腾地方）；请改成其中之一。",
-			spec.CapacityPolicy, modelrolloutv1alpha1.CapacityPolicyFail, modelrolloutv1alpha1.CapacityPolicyScaleInFirst)
+			spec.CapacityPolicy, modelcanaryv1alpha1.CapacityPolicyFail, modelcanaryv1alpha1.CapacityPolicyScaleInFirst)
 	}
 
 	// 节点 H：template 能解析，且里面没有 ownerReference。
@@ -309,27 +309,27 @@ func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alp
 	}
 
 	// 节点 H1：至少一个容器声明 containerPort 等于 servicePort，且所有容器 nvidia.com/gpu 之和等于 1。
-	if !modelrolloutv1alpha1.DeclaresPort(tmpl, spec.ServicePort) {
+	if !modelcanaryv1alpha1.DeclaresPort(tmpl, spec.ServicePort) {
 		return deny(name, "没有任何容器声明 containerPort=%d（spec.servicePort）。Service 按这个端口把流量转给 Pod，没声明就永远连不上；请在容器的 ports 里加上 containerPort: %d，或者把 spec.servicePort 改成容器实际声明的端口。",
 			spec.ServicePort, spec.ServicePort)
 	}
-	if gpu := modelrolloutv1alpha1.GPURequest(tmpl); gpu != 1 {
+	if gpu := modelcanaryv1alpha1.GPURequest(tmpl); gpu != 1 {
 		return deny(name, "所有容器的 %s 之和是 %d，必须等于 1（未声明按 0 计）。这是单卡单副本前提（D36）：申请多了调度不上，少了会和别的副本抢显存；请让全部容器加起来恰好申请 1 张卡。",
-			modelrolloutv1alpha1.ResourceNvidiaGPU, gpu)
+			modelcanaryv1alpha1.ResourceNvidiaGPU, gpu)
 	}
 
 	// 节点 J：conflictPolicy 在枚举内。
 	// 流程图里它排在 H1 之后，这里保持一致（顺序决定用户先看到哪条错误）。
 	if !validConflictPolicy(spec.ConflictPolicy) {
 		return deny(name, "spec.conflictPolicy=%q 不是合法取值，只能是 %q（发布中 spec 变了就中止本次发布）或 %q（直接拒绝新的 spec）；请改成其中之一。",
-			spec.ConflictPolicy, modelrolloutv1alpha1.ConflictPolicyAbort, modelrolloutv1alpha1.ConflictPolicyReject)
+			spec.ConflictPolicy, modelcanaryv1alpha1.ConflictPolicyAbort, modelcanaryv1alpha1.ConflictPolicyReject)
 	}
 
 	// 节点 J3：analysis.duration 不小于 90。
 	// 实际采样间隔 11 到 13 秒，判定至少要 3 个点，90 秒才留得出余量（详细设计 8.3）。
-	if spec.Analysis.Duration < modelrolloutv1alpha1.MinAnalysisDurationSeconds {
+	if spec.Analysis.Duration < modelcanaryv1alpha1.MinAnalysisDurationSeconds {
 		return deny(name, "spec.analysis.duration=%d 秒小于下限 %d。采样间隔约 11 到 13 秒，判定至少要 3 个点，90 秒才留得出余量；请改成 >= %d。",
-			spec.Analysis.Duration, modelrolloutv1alpha1.MinAnalysisDurationSeconds, modelrolloutv1alpha1.MinAnalysisDurationSeconds)
+			spec.Analysis.Duration, modelcanaryv1alpha1.MinAnalysisDurationSeconds, modelcanaryv1alpha1.MinAnalysisDurationSeconds)
 	}
 
 	// 节点 J4：warmupPrompts 与 warmupCount 必须一起看（详细设计 8.3）。
@@ -347,25 +347,25 @@ func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alp
 	}
 
 	// 节点 J5：readinessPath 只能是这两个值（详细设计 2.2、8.3）。
-	if spec.ReadinessPath != modelrolloutv1alpha1.ReadinessPathChatCompletions &&
-		spec.ReadinessPath != modelrolloutv1alpha1.ReadinessPathCompletions {
+	if spec.ReadinessPath != modelcanaryv1alpha1.ReadinessPathChatCompletions &&
+		spec.ReadinessPath != modelcanaryv1alpha1.ReadinessPathCompletions {
 		return deny(name, "spec.readinessPath=%q 不合法，只接受 %q 或 %q。探测请求体按这两条路径构造，其它值会 404，Pod 永远达不到就绪；请改成其中之一。",
-			spec.ReadinessPath, modelrolloutv1alpha1.ReadinessPathChatCompletions, modelrolloutv1alpha1.ReadinessPathCompletions)
+			spec.ReadinessPath, modelcanaryv1alpha1.ReadinessPathChatCompletions, modelcanaryv1alpha1.ReadinessPathCompletions)
 	}
 
 	// 节点 J6：deployDeadlineSeconds 不小于 loadTimeoutSeconds + 300。
-	if need := spec.LoadTimeoutSeconds + modelrolloutv1alpha1.DeployDeadlineOverheadSeconds; spec.DeployDeadlineSeconds < need {
+	if need := spec.LoadTimeoutSeconds + modelcanaryv1alpha1.DeployDeadlineOverheadSeconds; spec.DeployDeadlineSeconds < need {
 		return deny(name, "spec.deployDeadlineSeconds=%d 小于 spec.loadTimeoutSeconds+%d=%d。首次部署的时限必须盖住一次完整的加载超时再加 %d 秒余量，否则权重还没加载到上限就被判超时；请把 spec.deployDeadlineSeconds 改成 >= %d。",
-			spec.DeployDeadlineSeconds, modelrolloutv1alpha1.DeployDeadlineOverheadSeconds, need,
-			modelrolloutv1alpha1.DeployDeadlineOverheadSeconds, need)
+			spec.DeployDeadlineSeconds, modelcanaryv1alpha1.DeployDeadlineOverheadSeconds, need,
+			modelcanaryv1alpha1.DeployDeadlineOverheadSeconds, need)
 	}
 
 	// 节点 K1：runtime.protocol 只能是本期支持的协议。
 	// CRD 的 enum 已经挡了一道，这里再挡一次是因为 ENABLE_WEBHOOKS=false 时
 	// schema 仍然生效、而 webhook 关掉后 controller 会直接拿到非法值。
-	if p := spec.Runtime.Protocol; p != "" && p != modelrolloutv1alpha1.ProtocolOpenAI {
+	if p := spec.Runtime.Protocol; p != "" && p != modelcanaryv1alpha1.ProtocolOpenAI {
 		return deny(name, "spec.runtime.protocol=%q 不是本期支持的协议，只接受 %q（OpenAI 兼容）。兼容性按接口行为判断，不按引擎名判断：vLLM、SGLang、TGI 只要符合该协议就用同一个值；请改成 %q 或删掉这个字段。",
-			p, modelrolloutv1alpha1.ProtocolOpenAI, modelrolloutv1alpha1.ProtocolOpenAI)
+			p, modelcanaryv1alpha1.ProtocolOpenAI, modelcanaryv1alpha1.ProtocolOpenAI)
 	}
 
 	// 节点 K2：runtime.authSecretRef 必须是合法的 Secret 名。
@@ -380,7 +380,7 @@ func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alp
 	}
 
 	// 节点 K3：analysis.endpoint 的写法。
-	if err := modelrolloutv1alpha1.ValidateMetricsEndpoint(spec.Analysis.Endpoint); err != nil {
+	if err := modelcanaryv1alpha1.ValidateMetricsEndpoint(spec.Analysis.Endpoint); err != nil {
 		return deny(name, "%v。允许三种写法：/自定义路径、端口号、端口号/路径；留空表示用 servicePort 加 /metrics。", err)
 	}
 
@@ -392,19 +392,19 @@ func validateSpec(obj *modelrolloutv1alpha1.ModelRollout, old *modelrolloutv1alp
 // 用户是从 kubectl apply 的报错里看到这段文字的，所以每一条都要能直接回答
 // 「哪个字段、为什么不行、怎么改」。
 func deny(name, format string, args ...any) error {
-	return fmt.Errorf("拒绝 ModelRollout %q：%s", name, fmt.Sprintf(format, args...))
+	return fmt.Errorf("拒绝 ModelCanary %q：%s", name, fmt.Sprintf(format, args...))
 }
 
 // validCapacityPolicy 判断 capacityPolicy 是否为枚举值（详细设计 2.2：fail / scale-in-first）。
 func validCapacityPolicy(policy string) bool {
-	return policy == modelrolloutv1alpha1.CapacityPolicyFail ||
-		policy == modelrolloutv1alpha1.CapacityPolicyScaleInFirst
+	return policy == modelcanaryv1alpha1.CapacityPolicyFail ||
+		policy == modelcanaryv1alpha1.CapacityPolicyScaleInFirst
 }
 
 // validConflictPolicy 判断 conflictPolicy 是否为枚举值（详细设计 2.2：abort / reject）。
 func validConflictPolicy(policy string) bool {
-	return policy == modelrolloutv1alpha1.ConflictPolicyAbort ||
-		policy == modelrolloutv1alpha1.ConflictPolicyReject
+	return policy == modelcanaryv1alpha1.ConflictPolicyAbort ||
+		policy == modelcanaryv1alpha1.ConflictPolicyReject
 }
 
 // sameSpecContent 判断两份 spec 有没有实质变化（详细设计 8.3）。
@@ -413,13 +413,13 @@ func validConflictPolicy(policy string) bool {
 // 而 apiserver 落盘后读回来的字段顺序不一定和提交时一样。按字节比会把「没改」判成「改了」，
 // 于是删除中的 CR 摘 finalizer 也要走一遍拒绝链，卡在 Terminating 出不去。
 // 这里先解码成 any（UseNumber 保住整数精度）再按 key 排序重新编码：字段顺序、空白都不影响结果。
-func sameSpecContent(a, b modelrolloutv1alpha1.ModelRolloutSpec) bool {
+func sameSpecContent(a, b modelcanaryv1alpha1.ModelCanarySpec) bool {
 	return bytes.Equal(canonicalSpec(a), canonicalSpec(b))
 }
 
 // canonicalSpec 把 spec 规范化成可比较的字节串。编解码失败时退回原始字节：
 // 这条路径只用于判「变没变」，不能因为它把删除流程拦住。
-func canonicalSpec(spec modelrolloutv1alpha1.ModelRolloutSpec) []byte {
+func canonicalSpec(spec modelcanaryv1alpha1.ModelCanarySpec) []byte {
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		return nil

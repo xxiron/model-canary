@@ -1,7 +1,7 @@
-# This rule is not used by the project model-rollout itself.
+# This rule is not used by the project model-canary itself.
 # It is provided to allow the cluster admin to help manage permissions for users.
 #
-# Grants read-only access to modelrollout.model-rollout.io resources.
+# Grants read-only access to modelcanary.model-canary.io resources.
 # This role is intended for users who need visibility into these resources
 # without permissions to modify them. It is ideal for monitoring purposes and limited-access viewing.
 
@@ -9,21 +9,21 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   labels:
-    app.kubernetes.io/name: model-rollout
+    app.kubernetes.io/name: model-canary
     app.kubernetes.io/managed-by: kustomize
-  name: modelrollout-viewer-role
+  name: modelcanary-viewer-role
 rules:
 - apiGroups:
-  - modelrollout.model-rollout.io
+  - modelcanary.model-canary.io
   resources:
-  - modelrollouts
+  - modelcanaries
   verbs:
   - get
   - list
   - watch
 - apiGroups:
-  - modelrollout.model-rollout.io
+  - modelcanary.model-canary.io
   resources:
-  - modelrollouts/status
+  - modelcanaries/status
   verbs:
   - get

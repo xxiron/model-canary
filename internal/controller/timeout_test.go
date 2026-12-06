@@ -22,8 +22,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/clock"
 )
 
 // CheckTimeout 是详细设计 3.3 的实现。它的判定顺序是死的，测试要逐条钉住。
@@ -190,10 +190,10 @@ func TestCheckTimeoutAnalysisWithAutoRollback(t *testing.T) {
 // 时长为空的字段要兜住（详细设计 3.3 末段）：phaseStartedAt 为空取 lastReconcileAt，
 // 不兜的话空值会被当成「时间到了」，把正常发布推进 Failed。
 func TestCheckTimeoutToleratesEmptyTimestamps(t *testing.T) {
-	cr := &v1alpha1.ModelRollout{
+	cr := &v1alpha1.ModelCanary{
 		ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "default"},
 		Spec:       defaultSpec(),
-		Status: v1alpha1.ModelRolloutStatus{
+		Status: v1alpha1.ModelCanaryStatus{
 			Phase: v1alpha1.PhaseScaleOut,
 			// 所有时间字段都是 nil。
 		},
@@ -236,7 +236,7 @@ func TestCheckTimeoutUsesInjectedClock(t *testing.T) {
 
 // ---- helpers ----
 
-func mustCheck(t *testing.T, cr *v1alpha1.ModelRollout, now time.Time, p Progress) TimeoutVerdict {
+func mustCheck(t *testing.T, cr *v1alpha1.ModelCanary, now time.Time, p Progress) TimeoutVerdict {
 	t.Helper()
 	r := newTestReconcilerWithClock(clock.NewFake(now))
 	got, err := r.CheckTimeout(cr, now, p)
@@ -251,13 +251,13 @@ func newTestReconcilerWithClock(c clock.Clock) *Reconciler {
 }
 
 // timeoutCR 造一个「阶段已经停了 stalled 那么久」的对象。
-func timeoutCR(phase v1alpha1.Phase, stalled time.Duration, skips int32) *v1alpha1.ModelRollout {
+func timeoutCR(phase v1alpha1.Phase, stalled time.Duration, skips int32) *v1alpha1.ModelCanary {
 	start, _ := time.Parse(time.RFC3339, baseTime)
 	start = start.Add(-stalled)
-	return &v1alpha1.ModelRollout{
+	return &v1alpha1.ModelCanary{
 		ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "default"},
 		Spec:       defaultSpec(),
-		Status: v1alpha1.ModelRolloutStatus{
+		Status: v1alpha1.ModelCanaryStatus{
 			Phase:            phase,
 			PhaseStartedAt:   timePtr(start),
 			LastProgressAt:   timePtr(start),
@@ -272,13 +272,13 @@ func timeoutCR(phase v1alpha1.Phase, stalled time.Duration, skips int32) *v1alph
 }
 
 // firstDeployCR 造一个首部署中的对象：stableRevision 为空，只有 rolloutStartedAt 有值。
-func firstDeployCR(phase v1alpha1.Phase, elapsed time.Duration) *v1alpha1.ModelRollout {
+func firstDeployCR(phase v1alpha1.Phase, elapsed time.Duration) *v1alpha1.ModelCanary {
 	start, _ := time.Parse(time.RFC3339, baseTime)
 	start = start.Add(-elapsed)
-	return &v1alpha1.ModelRollout{
+	return &v1alpha1.ModelCanary{
 		ObjectMeta: metav1.ObjectMeta{Name: "t", Namespace: "default"},
 		Spec:       defaultSpec(),
-		Status: v1alpha1.ModelRolloutStatus{
+		Status: v1alpha1.ModelCanaryStatus{
 			Phase:            phase,
 			PhaseStartedAt:   timePtr(start),
 			LastProgressAt:   timePtr(start),

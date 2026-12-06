@@ -8,7 +8,7 @@
 | `fakemodel/` | OpenAI 兼容 + `vllm:time_to_first_token_seconds` 直方图的假模型服务，可控加载时长与 TTFT |
 | `fakegpu/` | 只做注册的 kubelet Device Plugin，向节点广播 4 个 `nvidia.com/gpu` |
 | `manifests/kustomization.yaml` | 部署 overlay：CRD + RBAC + manager + webhook，不依赖 cert-manager |
-| `manifests/modelrollout.yaml` | 一个把时序参数压缩到几分钟的 ModelRollout |
+| `manifests/modelcanary.yaml` | 一个把时序参数压缩到几分钟的 ModelCanary |
 | `manifests/fakegpu.yaml` | 假 GPU 插件的 DaemonSet |
 | `Dockerfile.manager` | manager 的 `FROM scratch` 镜像（不走 gcr.io 的 distroless） |
 | `bin/`、`certs/` | 构建产物与自签证书，已 gitignore |

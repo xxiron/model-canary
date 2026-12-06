@@ -23,7 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // 详细设计第 7 节：predicate 决定哪些事件值得唤醒 reconcile。
@@ -31,58 +31,58 @@ import (
 //   - 漏放行：事件被静默吞掉，对象躺在那里没人管（例如改 retry 注解救不出 Failed）；
 //   - 多放行：队列被无关事件灌满，单 worker 下会挤掉真正该处理的。
 
-func TestModelRolloutPredicateAllowsGenerationChange(t *testing.T) {
+func TestModelCanaryPredicateAllowsGenerationChange(t *testing.T) {
 	old := newTestCR("t", "default")
 	old.Generation = 1
 	newCR := old.DeepCopy()
 	newCR.Generation = 2
 
-	if !(modelRolloutPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newCR}) {
+	if !(modelCanaryPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newCR}) {
 		t.Fatal("spec 变了（generation bump）必须放行")
 	}
 }
 
 // 改 retry 注解只 bump resourceVersion、不动 generation。漏掉这条，
 // Failed 的软出口和 RebuildExhausted 的恢复通道会一起断（7 的末段明确点了）。
-func TestModelRolloutPredicateAllowsRetryAnnotationChange(t *testing.T) {
+func TestModelCanaryPredicateAllowsRetryAnnotationChange(t *testing.T) {
 	old := newTestCR("t", "default")
 	old.Annotations = map[string]string{v1alpha1.AnnotationRetry: "1"}
 	newCR := old.DeepCopy()
 	newCR.Annotations[v1alpha1.AnnotationRetry] = "2"
 
-	if !(modelRolloutPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newCR}) {
+	if !(modelCanaryPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newCR}) {
 		t.Fatal("retry 注解变了必须放行，否则 Failed 永远出不来")
 	}
 }
 
-func TestModelRolloutPredicateAllowsDeletionAndFinalizer(t *testing.T) {
+func TestModelCanaryPredicateAllowsDeletionAndFinalizer(t *testing.T) {
 	old := newTestCR("t", "default")
 
 	// DeletionTimestamp 由空变非空 -> 要跑 finalizer。
 	deleting := old.DeepCopy()
 	now := metav1.Now()
 	deleting.DeletionTimestamp = &now
-	if !(modelRolloutPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: deleting}) {
+	if !(modelCanaryPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: deleting}) {
 		t.Fatal("开始删除必须放行")
 	}
 
 	// finalizers 变化 -> 加完 finalizer 那一轮要回来继续跑。
 	withFin := old.DeepCopy()
 	withFin.Finalizers = []string{v1alpha1.Finalizer}
-	if !(modelRolloutPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: withFin}) {
+	if !(modelCanaryPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: withFin}) {
 		t.Fatal("finalizers 变化必须放行")
 	}
 }
 
 // 只有 status 变化（控制器自己写的）不能放行，否则会自旋。
-func TestModelRolloutPredicateIgnoresStatusOnlyUpdate(t *testing.T) {
+func TestModelCanaryPredicateIgnoresStatusOnlyUpdate(t *testing.T) {
 	old := newTestCR("t", "default")
 	old.Status.Phase = v1alpha1.PhasePreflight
 	newCR := old.DeepCopy()
 	newCR.Status.Phase = v1alpha1.PhaseScaleOut
 	newCR.Status.ObservedSpecHash = "x"
 
-	if (modelRolloutPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newCR}) {
+	if (modelCanaryPredicate{}).Update(event.UpdateEvent{ObjectOld: old, ObjectNew: newCR}) {
 		t.Fatal("纯 status 变化不能唤醒 reconcile，否则控制器会自旋")
 	}
 }

@@ -19,7 +19,7 @@ package capacity
 import (
 	"testing"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 const gib = int64(1) << 30
@@ -190,7 +190,7 @@ func TestMissingCapacityLabelIsReportedSeparately(t *testing.T) {
 		PendingCount:  1,
 		Nodes: []NodeCandidate{{
 			Name: "node-a",
-			// HasCapacityLabel 为 false：model-rollout/gpu-memory-bytes 缺失或非法。
+			// HasCapacityLabel 为 false：model-canary/gpu-memory-bytes 缺失或非法。
 		}},
 	})
 
@@ -362,7 +362,7 @@ func mustPlan(t *testing.T, req PlanRequest) Plan {
 }
 
 // gpuNode 造一个声明了总显存的节点，参数按设计文档的自然表述来：
-//   - totalBytes：model-rollout/gpu-memory-bytes 标签的值（节点总显存）
+//   - totalBytes：model-canary/gpu-memory-bytes 标签的值（节点总显存）
 //   - physicalCards：物理卡数，就是文档里说的「2 张 24G 卡」的 2
 //   - multiplier：nvidia.com/gpu.replicas 的值，1 表示不开共享
 //

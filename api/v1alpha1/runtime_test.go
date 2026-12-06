@@ -23,7 +23,7 @@ import "testing"
 // 这条不是风格问题：TTFT 门栏和指标分析一直是默认生效的，
 // 把 nil 当成关闭等于一次不声明的行为变更，现网的就绪判据会静默变松。
 func TestOptionalFlagsDefaultToEnabled(t *testing.T) {
-	spec := ModelRolloutSpec{}
+	spec := ModelCanarySpec{}
 	if !spec.PerformanceProbeEnabledOrDefault() {
 		t.Fatal("performanceProbeEnabled 未设置时应视为 true")
 	}
@@ -48,10 +48,10 @@ func TestOptionalFlagsDefaultToEnabled(t *testing.T) {
 
 // 协议默认值：空串折成 openai。
 func TestProtocolDefaultsToOpenAI(t *testing.T) {
-	if got := (ModelRolloutSpec{}).ProtocolOrDefault(); got != ProtocolOpenAI {
+	if got := (ModelCanarySpec{}).ProtocolOrDefault(); got != ProtocolOpenAI {
 		t.Fatalf("空 protocol 应折成 %q，实际 %q", ProtocolOpenAI, got)
 	}
-	spec := ModelRolloutSpec{}
+	spec := ModelCanarySpec{}
 	spec.Runtime.Protocol = ProtocolOpenAI
 	if got := spec.ProtocolOrDefault(); got != ProtocolOpenAI {
 		t.Fatalf("protocol = %q", got)

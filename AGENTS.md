@@ -1,6 +1,6 @@
-# model-rollout - AI Agent Guide
+# model-canary - AI Agent Guide
 
-> **本工程的第一手资料是 `docs/model-rollout-详细设计.md`（相对本仓是 `../docs/`）。**
+> **本工程的第一手资料是 `docs/model-canary-详细设计.md`（相对本仓是 `../docs/`）。**
 > 包结构、状态机、迁移表、超时判定、字段语义都以它为准；代码里的注释会指到具体小节号（如「详细设计 4.1」）。
 > 下面的通用 kubebuilder 说明只在没有冲突时适用。
 
@@ -52,8 +52,8 @@ envtest 里 Pod 拿不到 IP（没有 kubelet/CNI），真探测会把所有 Pod
 ### 三套哈希不许混用
 | 名字 | 原像 | 长度 | 用途 |
 | --- | --- | --- | --- |
-| `revision` 短哈希 | 权重 digest | 12 | 只写 `model-rollout/revision` 标签，仅展示 |
-| `template-hash` | template 规范化 JSON | 64 | 写 `model-rollout/template-hash` 注解 |
+| `revision` 短哈希 | 权重 digest | 12 | 只写 `model-canary/revision` 标签，仅展示 |
+| `template-hash` | template 规范化 JSON | 64 | 写 `model-canary/template-hash` 注解 |
 | `release` | digest + template-hash | 12 | selector、Pod 名、Map 键 |
 | spec 指纹 | revision + template 规范化 JSON | 64 | 只用于比对（observedSpecHash / lastFailedFingerprint） |
 

@@ -4,16 +4,16 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
-  name: modelrollouts.modelrollout.model-rollout.io
+  name: modelcanaries.modelcanary.model-canary.io
 spec:
-  group: modelrollout.model-rollout.io
+  group: modelcanary.model-canary.io
   names:
-    kind: ModelRollout
-    listKind: ModelRolloutList
-    plural: modelrollouts
+    kind: ModelCanary
+    listKind: ModelCanaryList
+    plural: modelcanaries
     shortNames:
-    - mr
-    singular: modelrollout
+    - mc
+    singular: modelcanary
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -33,7 +33,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          ModelRollout 是 ModelRollout 的 Schema。
+          ModelCanary 是 ModelCanary 的 Schema。
 
           注意：status 子资源必须开（+kubebuilder:subresource:status），控制器只写 status。
         properties:
@@ -567,7 +567,7 @@ spec:
                       format: date-time
                       type: string
                     phase:
-                      description: Phase 是 ModelRollout 的阶段，共 12 个，取值集合见详细设计 3.1、3.2。
+                      description: Phase 是 ModelCanary 的阶段，共 12 个，取值集合见详细设计 3.1、3.2。
                       type: string
                     reason:
                       type: string

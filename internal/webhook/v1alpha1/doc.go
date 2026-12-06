@@ -23,7 +23,7 @@ limitations under the License.
 //
 // mutating 做四件事，都落盘：
 //  1. 强制覆盖控制器管理的三个标签（name / revision / release），用户的其它 labels/annotations 保留；
-//  2. 注入 readinessGates，声明 model-rollout/ProbePassed；模板里已有 probe 就保留，没有就不加；
+//  2. 注入 readinessGates，声明 model-canary/ProbePassed；模板里已有 probe 就保留，没有就不加；
 //  3. 清掉 nodeName，restartPolicy 改 Always；
 //  4. terminationGracePeriodSeconds 填 120，注入 preStop。
 //

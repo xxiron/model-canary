@@ -28,16 +28,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/analyze"
-	"github.com/xxiron/model-rollout/internal/capacity"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/pod"
-	"github.com/xxiron/model-rollout/internal/probe"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/analyze"
+	"github.com/xxiron/model-canary/internal/capacity"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/pod"
+	"github.com/xxiron/model-canary/internal/probe"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
-// Reconciler 是 ModelRollout 的协调器（详细设计 6.1 的类图）。
+// Reconciler 是 ModelCanary 的协调器（详细设计 6.1 的类图）。
 //
 // 依赖全部通过接口注入，尤其是下面这三个：
 //   - Clock：时间注入，envtest 里换成可快进的假时钟；
@@ -61,9 +61,9 @@ type Reconciler struct {
 	Analyzer analyze.Analyzer
 }
 
-// +kubebuilder:rbac:groups=modelrollout.model-rollout.io,resources=modelrollouts,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=modelrollout.model-rollout.io,resources=modelrollouts/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=modelrollout.model-rollout.io,resources=modelrollouts/finalizers,verbs=update
+// +kubebuilder:rbac:groups=modelcanary.model-canary.io,resources=modelcanaries,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=modelcanary.model-canary.io,resources=modelcanaries/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=modelcanary.model-canary.io,resources=modelcanaries/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods/status,verbs=get;patch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
@@ -99,7 +99,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// ---- 删除流程：中止发布、摘 finalizer ----
 	if cr.DeletionTimestamp != nil {
 		if err := r.finalize(ctx, cr); err != nil {
-			log.Error(err, "Failed to finalize ModelRollout")
+			log.Error(err, "Failed to finalize ModelCanary")
 			return ReconcileResult{Requeue: true, AfterSeconds: 30}.Result(), nil
 		}
 		return ctrl.Result{}, nil
@@ -139,7 +139,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // reconcileOnce 是路由 + 推进 + 刷新基准的一次完整轮次。
-func (r *Reconciler) reconcileOnce(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout, log logrLike) (ReconcileResult, error) {
+func (r *Reconciler) reconcileOnce(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary, log logrLike) (ReconcileResult, error) {
 	path, err := r.Route(ctx, cr)
 	if err != nil {
 		return ReconcileResult{}, err
@@ -165,7 +165,7 @@ func (r *Reconciler) reconcileOnce(ctx context.Context, cr *modelrolloutv1alpha1
 }
 
 // advance 推进当前 phase：先跑超时判定，再处理 spec 冲突，最后按 phase 分派（详细设计 4.1）。
-func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) (ReconcileResult, error) {
+func (r *Reconciler) advance(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary) (ReconcileResult, error) {
 	now := r.Clock.Now()
 
 	// 第一步：超时判定。Progress 里的加载窗口必须在本轮即时算出来（3.3）：
@@ -180,7 +180,7 @@ func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.Model
 		if err := r.applyExemption(ctx, cr, now); err != nil {
 			return ReconcileResult{}, err
 		}
-		return ReconcileResult{Requeue: true, AfterSeconds: int32(modelrolloutv1alpha1.DefaultSteadyStateIntervalSeconds)}, nil
+		return ReconcileResult{Requeue: true, AfterSeconds: int32(modelcanaryv1alpha1.DefaultSteadyStateIntervalSeconds)}, nil
 	}
 	if verdict.TimedOut {
 		return r.onTimeout(ctx, cr, verdict)
@@ -193,29 +193,29 @@ func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.Model
 
 	// 第三步：按 phase 分派。
 	switch cr.Status.Phase {
-	case modelrolloutv1alpha1.PhaseIdle:
+	case modelcanaryv1alpha1.PhaseIdle:
 		return r.runIdle(ctx, cr)
-	case modelrolloutv1alpha1.PhasePreflight:
+	case modelcanaryv1alpha1.PhasePreflight:
 		return r.runPreflight(ctx, cr)
-	case modelrolloutv1alpha1.PhaseScaleIn:
+	case modelcanaryv1alpha1.PhaseScaleIn:
 		return r.runScaleIn(ctx, cr)
-	case modelrolloutv1alpha1.PhaseScaleOut:
+	case modelcanaryv1alpha1.PhaseScaleOut:
 		return r.runScaleOut(ctx, cr)
-	case modelrolloutv1alpha1.PhaseWarming:
+	case modelcanaryv1alpha1.PhaseWarming:
 		return r.runWarming(ctx, cr)
-	case modelrolloutv1alpha1.PhaseTrafficShift:
+	case modelcanaryv1alpha1.PhaseTrafficShift:
 		return r.runTrafficShift(ctx, cr)
-	case modelrolloutv1alpha1.PhaseAnalysis:
+	case modelcanaryv1alpha1.PhaseAnalysis:
 		return r.runAnalysis(ctx, cr)
-	case modelrolloutv1alpha1.PhaseRollingBack:
+	case modelcanaryv1alpha1.PhaseRollingBack:
 		return r.runRollingBack(ctx, cr)
-	case modelrolloutv1alpha1.PhaseRebuilding:
+	case modelcanaryv1alpha1.PhaseRebuilding:
 		return r.runRebuilding(ctx, cr)
-	case modelrolloutv1alpha1.PhasePromoted:
+	case modelcanaryv1alpha1.PhasePromoted:
 		return r.runPromoted(ctx, cr)
-	case modelrolloutv1alpha1.PhaseRolledBack:
+	case modelcanaryv1alpha1.PhaseRolledBack:
 		return r.runRolledBack(ctx, cr)
-	case modelrolloutv1alpha1.PhaseFailed:
+	case modelcanaryv1alpha1.PhaseFailed:
 		return r.runFailed(ctx, cr)
 	default:
 		// 未知 phase（status 被外部改坏，或未来新增阶段回滚到旧版本控制器）：
@@ -225,14 +225,14 @@ func (r *Reconciler) advance(ctx context.Context, cr *modelrolloutv1alpha1.Model
 		// 只能人工改 status。走 transition 还能留下一条 Event 和 phaseStartedAt。
 		r.logError(ctx, cr, nil, "未知 phase，重置回 Idle 重新判定",
 			"unknownPhase", string(cr.Status.Phase))
-		_ = r.Events.EmitWarning(cr, modelrolloutv1alpha1.ReasonSpecConflict,
+		_ = r.Events.EmitWarning(cr, modelcanaryv1alpha1.ReasonSpecConflict,
 			"status.phase 是一个未知值（"+string(cr.Status.Phase)+"），已重置回 Idle")
-		return r.transition(ctx, cr, modelrolloutv1alpha1.PhaseIdle, "")
+		return r.transition(ctx, cr, modelcanaryv1alpha1.PhaseIdle, "")
 	}
 }
 
 // onTimeout 把超时结论交给状态机决定去向（详细设计 3.3、3.2）。
-func (r *Reconciler) onTimeout(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout, v TimeoutVerdict) (ReconcileResult, error) {
+func (r *Reconciler) onTimeout(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary, v TimeoutVerdict) (ReconcileResult, error) {
 	next, err := r.SM.Next(cr.Status.Phase, TimeoutEvent{
 		Reason:       v.Reason,
 		FirstDeploy:  cr.Status.StableRevision == "",
@@ -248,7 +248,7 @@ func (r *Reconciler) onTimeout(ctx context.Context, cr *modelrolloutv1alpha1.Mod
 
 // transition 是唯一改 phase 的地方：写 phase、phaseReason、phaseStartedAt，
 // 并在进入 Failed 时记下失败现场（详细设计 12.7）。
-func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout, next modelrolloutv1alpha1.Phase, reason string) (ReconcileResult, error) {
+func (r *Reconciler) transition(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary, next modelcanaryv1alpha1.Phase, reason string) (ReconcileResult, error) {
 	now := r.Clock.Now()
 	prev := cr.Status.Phase
 
@@ -259,7 +259,7 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.Mo
 		r.observePhaseStalled(prev, cr.Status.PhaseStartedAt, now)
 	}
 
-	err := r.Status.Patch(ctx, client.ObjectKeyFromObject(cr), func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	err := r.Status.Patch(ctx, client.ObjectKeyFromObject(cr), func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		if next != prev {
 			st.Phase = next
 			mt := metav1Now(now)
@@ -273,24 +273,24 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.Mo
 		}
 
 		// 进 Failed 时记现场：nodeSnapshot、failedSince、lastFailedRevision。
-		if next == modelrolloutv1alpha1.PhaseFailed && prev != modelrolloutv1alpha1.PhaseFailed {
+		if next == modelcanaryv1alpha1.PhaseFailed && prev != modelcanaryv1alpha1.PhaseFailed {
 			st.FailedSince = timePtrFrom(now)
 			st.NodeSnapshot = r.nodeSnapshot(ctx)
 			st.LastFailedRevision = cr.Status.ActiveRevision
 		}
 		// 离开 Failed 时清现场。
-		if prev == modelrolloutv1alpha1.PhaseFailed && next != modelrolloutv1alpha1.PhaseFailed {
+		if prev == modelcanaryv1alpha1.PhaseFailed && next != modelcanaryv1alpha1.PhaseFailed {
 			st.FailedSince = nil
 			st.NodeSnapshot = nil
 		}
 		// 9.1：回滚耗时的起点。只有第一次进 RollingBack 才算数，
 		// RollingBack 内部的重入不改它（否则耗时会一直归零）。
-		if next == modelrolloutv1alpha1.PhaseRollingBack && prev != modelrolloutv1alpha1.PhaseRollingBack {
+		if next == modelcanaryv1alpha1.PhaseRollingBack && prev != modelcanaryv1alpha1.PhaseRollingBack {
 			st.RollbackStartedAt = timePtrFrom(now)
 		}
 		// 发布起点和回滚起点都在 Preflight/Idle 处清：一次发布只有一段回滚，
 		// 不清理的话下一次发布量到的回滚耗时会从前一次算起。
-		if next == modelrolloutv1alpha1.PhasePreflight || next == modelrolloutv1alpha1.PhaseIdle {
+		if next == modelcanaryv1alpha1.PhasePreflight || next == modelcanaryv1alpha1.PhaseIdle {
 			st.RollbackStartedAt = nil
 		}
 	})
@@ -307,32 +307,32 @@ func (r *Reconciler) transition(ctx context.Context, cr *modelrolloutv1alpha1.Mo
 
 	return ReconcileResult{
 		Requeue:      true,
-		AfterSeconds: int32(modelrolloutv1alpha1.DefaultSteadyStateIntervalSeconds),
+		AfterSeconds: int32(modelcanaryv1alpha1.DefaultSteadyStateIntervalSeconds),
 		Progressed:   next != prev,
 	}, nil
 }
 
 // phaseReasonFor 按 12.8 的规则算出 phaseReason：
 // 进阶段写阶段名，阶段内出异常才改写成 Event reason；回 Idle 清空。
-func phaseReasonFor(phase modelrolloutv1alpha1.Phase, reason string) string {
+func phaseReasonFor(phase modelcanaryv1alpha1.Phase, reason string) string {
 	if reason != "" {
 		return reason
 	}
-	if phase == modelrolloutv1alpha1.PhaseIdle {
+	if phase == modelcanaryv1alpha1.PhaseIdle {
 		return ""
 	}
 	return string(phase)
 }
 
 // reasonOrPhase 给成功迁移取阶段名当 reason（详细设计 9.2 首段）。
-func reasonOrPhase(reason string, phase modelrolloutv1alpha1.Phase) string {
+func reasonOrPhase(reason string, phase modelcanaryv1alpha1.Phase) string {
 	if reason != "" {
 		return reason
 	}
 	return string(phase)
 }
 
-func transitionMessage(prev, next modelrolloutv1alpha1.Phase, reason string) string {
+func transitionMessage(prev, next modelcanaryv1alpha1.Phase, reason string) string {
 	msg := "阶段从 " + string(prev) + " 迁移到 " + string(next)
 	if reason != "" {
 		msg += "，reason=" + reason
@@ -346,7 +346,7 @@ func transitionMessage(prev, next modelrolloutv1alpha1.Phase, reason string) str
 // Analyzer1 是跨 CR 共用的单例，把端口存进去意味着并发调用会串值
 // （A 的 servicePort 打到 B 的 Pod 上）。原来的 injectAnalyzerPort 就是这么干的，
 // 当时靠 MaxConcurrentReconciles=1 侥幸没炸。
-func analyzeTarget(cr *modelrolloutv1alpha1.ModelRollout) analyze.Target {
+func analyzeTarget(cr *modelcanaryv1alpha1.ModelCanary) analyze.Target {
 	port, path := cr.Spec.Analysis.MetricsTarget(cr.Spec.ServicePort)
 	return analyze.Target{Port: port, Path: path}
 }
@@ -354,9 +354,9 @@ func analyzeTarget(cr *modelrolloutv1alpha1.ModelRollout) analyze.Target {
 // SetupWithManager 注册 controller、watch 和 predicate。
 //
 // Predicate 有三条容易漏的（详细设计 7）：
-//   - ModelRollout 只看 generation 不够，改 retry 注解只 bump resourceVersion，事件会被滤掉，
+//   - ModelCanary 只看 generation 不够，改 retry 注解只 bump resourceVersion，事件会被滤掉，
 //     必须「generation 或 retry 注解值任一变化」都放行；
-//   - Pod 事件要带 model-rollout/name 标签或 owner 指向本 CR；
+//   - Pod 事件要带 model-canary/name 标签或 owner 指向本 CR；
 //   - Node 只看 gpu-memory-bytes 变化，创建/删除直接放行。
 //
 // 单 worker 是刻意的（MaxConcurrentReconciles 为 1），理由见包注释：
@@ -364,8 +364,8 @@ func analyzeTarget(cr *modelrolloutv1alpha1.ModelRollout) analyze.Target {
 // 各自判断都够，实际不够（详细设计 7）。
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
-		For(&modelrolloutv1alpha1.ModelRollout{}, builder.WithPredicates(modelRolloutPredicate{})).
-		Named("modelrollout").
+		For(&modelcanaryv1alpha1.ModelCanary{}, builder.WithPredicates(modelCanaryPredicate{})).
+		Named("modelcanary").
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1})
 
 	// 详细设计第 7 节的四个事件源。Pod / Node / Service 的变更以前只能靠 RequeueAfter
@@ -374,14 +374,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// 注意 watch 不替代 RequeueAfter：需要「等」的路径（阶段超时、观察期采样、传播延迟、
 	// 探测重试、Pending 重算、Failed TTL）仍然靠定时重排，见 3.3 与 12.6。
 	if r.Pods != nil && r.Pods.Client != nil {
-		b = b.Watches(&corev1.Pod{}, podToModelRollout(), builder.WithPredicates(podPredicate{}))
+		b = b.Watches(&corev1.Pod{}, podToModelCanary(), builder.WithPredicates(podPredicate{}))
 	}
 	if r.Traffic != nil && r.Traffic.Client != nil {
-		b = b.Watches(&corev1.Service{}, serviceToModelRollout(), builder.WithPredicates(servicePredicate{}))
+		b = b.Watches(&corev1.Service{}, serviceToModelCanary(), builder.WithPredicates(servicePredicate{}))
 	}
 	if r.Client != nil {
 		// Node 事件要分发到所有 CR（容量是全局口径），所以传一个 Reader 进去列对象。
-		b = b.Watches(&corev1.Node{}, nodeToModelRollouts(r.Client), builder.WithPredicates(nodePredicate{}))
+		b = b.Watches(&corev1.Node{}, nodeToModelCanarys(r.Client), builder.WithPredicates(nodePredicate{}))
 	}
 
 	return b.Complete(r)
@@ -394,8 +394,8 @@ type logrLike interface {
 	Info(msg string, keysAndValues ...any)
 }
 
-func hasFinalizer(cr *modelrolloutv1alpha1.ModelRollout) bool {
-	f := modelrolloutv1alpha1.Finalizer
+func hasFinalizer(cr *modelcanaryv1alpha1.ModelCanary) bool {
+	f := modelcanaryv1alpha1.Finalizer
 	return slices.Contains(cr.Finalizers, f)
 }
 

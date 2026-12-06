@@ -1,10 +1,10 @@
-# e2e 用的 ModelRollout。
+# e2e 用的 ModelCanary。
 #
 # 模板里跑的是 test/e2e/fakemodel：OpenAI 兼容 + vllm:time_to_first_token_seconds
 # 直方图，不碰 GPU。整份 CR 的时序参数都按「几分钟内看到完整一轮发布」缩放：
 # loadTimeoutSeconds=60、deployDeadlineSeconds=600、观察期 90 秒（下限）。
-apiVersion: modelrollout.model-rollout.io/v1alpha1
-kind: ModelRollout
+apiVersion: modelcanary.model-canary.io/v1alpha1
+kind: ModelCanary
 metadata:
   name: fake-qwen
   namespace: llm
@@ -51,7 +51,7 @@ spec:
     spec:
       containers:
         - name: vllm
-          image: model-rollout/fake-model:1
+          image: model-canary/fake-model:1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

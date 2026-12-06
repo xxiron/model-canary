@@ -10,19 +10,19 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /mutate-modelrollout-model-rollout-io-v1alpha1-modelrollout
+      path: /mutate-modelcanary-model-canary-io-v1alpha1-modelcanary
   failurePolicy: Fail
-  name: mmodelrollout-v1alpha1.kb.io
+  name: mmodelcanary-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modelrollout.model-rollout.io
+    - modelcanary.model-canary.io
     apiVersions:
     - v1alpha1
     operations:
     - CREATE
     - UPDATE
     resources:
-    - modelrollouts
+    - modelcanaries
   sideEffects: None
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -36,17 +36,17 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-modelrollout-model-rollout-io-v1alpha1-modelrollout
+      path: /validate-modelcanary-model-canary-io-v1alpha1-modelcanary
   failurePolicy: Fail
-  name: vmodelrollout-v1alpha1.kb.io
+  name: vmodelcanary-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modelrollout.model-rollout.io
+    - modelcanary.model-canary.io
     apiVersions:
     - v1alpha1
     operations:
     - CREATE
     - UPDATE
     resources:
-    - modelrollouts
+    - modelcanaries
   sideEffects: None

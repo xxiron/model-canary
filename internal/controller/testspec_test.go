@@ -22,13 +22,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // defaultSpec 返回一份字段齐全、能通过 webhook 校验的 spec。
 // 测试里用它当基线，再按需改个别字段——不写全的话，超时判定会退到默认值，
 // 让「我在测什么」变得不清楚。
-func defaultSpec() v1alpha1.ModelRolloutSpec {
+func defaultSpec() v1alpha1.ModelCanarySpec {
 	tmpl := corev1.PodTemplateSpec{
 		Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{
@@ -48,7 +48,7 @@ func defaultSpec() v1alpha1.ModelRolloutSpec {
 		panic(err)
 	}
 
-	return v1alpha1.ModelRolloutSpec{
+	return v1alpha1.ModelCanarySpec{
 		Replicas:                 1,
 		Revision:                 "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		ModelMemoryBytes:         20 << 30,
@@ -84,8 +84,8 @@ func defaultSpec() v1alpha1.ModelRolloutSpec {
 }
 
 // newTestCR 造一个带默认 spec 的 CR。
-func newTestCR(name, namespace string) *v1alpha1.ModelRollout {
-	return &v1alpha1.ModelRollout{
+func newTestCR(name, namespace string) *v1alpha1.ModelCanary {
+	return &v1alpha1.ModelCanary{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec:       defaultSpec(),
 	}

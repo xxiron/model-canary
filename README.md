@@ -1,6 +1,6 @@
-# model-rollout
+# model-canary
 
-一个 Kubernetes Operator。用一份 `ModelRollout` CR 管理大模型推理服务的部署、换版本和回滚，
+一个 Kubernetes Operator。用一份 `ModelCanary` CR 管理大模型推理服务的部署、换版本和回滚，
 直接创建 Pod 和同名 Service，**不引入 Deployment**。
 
 适合已有 Kubernetes、GPU 显存有限的个人或小团队：一次发布占用 `replicas + rollbackReplicas` 份显存，
@@ -9,7 +9,7 @@
 - **发布过程显式化**：新版本先建出来但不可用，流量从旧版本切过去，观察期结束才转正；
   任一步失败，流量切回旧版本。
 - **按 readinessGate 判就绪**：不看容器 `ready`，而是控制器自己发推理请求验证
-  「能返回 token」「首 token 延迟达标」，结论写进 `model-rollout/ProbePassed` gate。
+  「能返回 token」「首 token 延迟达标」，结论写进 `model-canary/ProbePassed` gate。
 - **不动模型运行时**：镜像和启动参数全在你的模板里，控制器只负责编排。
 - **回滚可重现**：发布时把模板与运行配置快照进 status，回滚用快照，不用当时的 spec。
 
@@ -48,9 +48,9 @@ API 版本是 `v1alpha1`，接口还会变。**先在测试集群验证**，再�
 
 ```bash
 # 示例：单卡 24GiB
-kubectl label node gpu-node-1 model-rollout/gpu-memory-bytes=25769803776 --overwrite
+kubectl label node gpu-node-1 model-canary/gpu-memory-bytes=25769803776 --overwrite
 # 多卡节点要写总和，例如 4 张 24GiB 卡
-kubectl label node gpu-node-2 model-rollout/gpu-memory-bytes=103079215104 --overwrite
+kubectl label node gpu-node-2 model-canary/gpu-memory-bytes=103079215104 --overwrite
 ```
 
 没打标签的节点不参与容量计算，单节点缺标签时会判 `NodeCapacityUnknown`（补标签即可自愈），
@@ -59,13 +59,13 @@ kubectl label node gpu-node-2 model-rollout/gpu-memory-bytes=103079215104 --over
 ### 控制器镜像
 
 ```bash
-make docker-build IMG=model-rollout:dev
+make docker-build IMG=model-canary:dev
 ```
 
 Kind 集群需要在每个节点上都有这个镜像：
 
 ```bash
-kind load docker-image model-rollout:dev --name=<你的集群名>
+kind load docker-image model-canary:dev --name=<你的集群名>
 ```
 
 其它集群推到自己的 registry，注意改 `imagePullPolicy` 或确保能拉到。
@@ -73,15 +73,15 @@ kind load docker-image model-rollout:dev --name=<你的集群名>
 ### 部署控制器
 
 ```bash
-make deploy IMG=model-rollout:dev
+make deploy IMG=model-canary:dev
 ```
 
 会安装 CRD、RBAC、Webhook 和控制器（镜像来自 `config/manager/manager.yaml` 的 patch）。
 装完确认：
 
 ```bash
-kubectl -n model-rollout-system get pods
-kubectl -n model-rollout-system logs deploy/model-rollout-controller-manager
+kubectl -n model-canary-system get pods
+kubectl -n model-canary-system logs deploy/model-canary-controller-manager
 ```
 
 控制器默认是单副本 + leader election：显存是全局资源，两个 worker 并发 reconcile 时会各自
@@ -90,11 +90,11 @@ kubectl -n model-rollout-system logs deploy/model-rollout-controller-manager
 ## 部署模型
 
 下面的示例只开单副本、不做性能验收、不做指标分析——先把它跑通，再加判据。
-存成 `modelrollout.yaml`，把镜像、权重路径、PVC 名和 `revision` 换成你自己的：
+存成 `modelcanary.yaml`，把镜像、权重路径、PVC 名和 `revision` 换成你自己的：
 
 ```yaml
-apiVersion: modelrollout.model-rollout.io/v1alpha1
-kind: ModelRollout
+apiVersion: modelcanary.model-canary.io/v1alpha1
+kind: ModelCanary
 metadata:
   name: qwen-7b
   namespace: default
@@ -146,9 +146,9 @@ spec:
 ```
 
 ```bash
-kubectl apply -f modelrollout.yaml
-kubectl get mr                     # 短名是 mr
-kubectl get mr qwen-7b -w
+kubectl apply -f modelcanary.yaml
+kubectl get mc                     # 短名是 mc
+kubectl get mc qwen-7b -w
 ```
 
 几件必须知道的事：
@@ -169,7 +169,7 @@ kubectl get mr qwen-7b -w
 `stableRevision` 已经指向新版本。之后可以验证服务：
 
 ```bash
-kubectl get mr qwen-7b -o jsonpath='{.status.stableRevision}'
+kubectl get mc qwen-7b -o jsonpath='{.status.stableRevision}'
 kubectl get endpointslices -l kubernetes.io/service-name=qwen-7b
 # 在集群里打一下
 kubectl run -it --rm curl --image=curlimages/curl --restart=Never -- \
@@ -290,27 +290,27 @@ analysis:
 ## 排障
 
 ```bash
-kubectl describe mr <name>
+kubectl describe mc <name>
 kubectl get pods -o wide
 kubectl get endpointslices -l kubernetes.io/service-name=<name>
-kubectl logs -n model-rollout-system deploy/model-rollout-controller-manager
+kubectl logs -n model-canary-system deploy/model-canary-controller-manager
 ```
 
 | 现象 | 先查 |
 | --- | --- |
-| `NodeCapacityUnknown` | 节点是否打了 `model-rollout/gpu-memory-bytes`，值是否是合法字节数 |
+| `NodeCapacityUnknown` | 节点是否打了 `model-canary/gpu-memory-bytes`，值是否是合法字节数 |
 | `CapacityInsufficient` | 事件里写了差多少字节；确认 `modelMemoryBytes` 是否写大、是否还有旧副本占着 |
 | Pod 一直 `Pending` | `kubectl describe pod` 的调度事件；`nvidia.com/gpu` 是否还有余量；device plugin 是否在跑 |
 | 探针一直失败 | Pod 是否 Running、`servicePort` 和 `containerPort` 是否一致、`/v1/models` 返回的 id 是否和实际一致、网络策略 |
 | `ServiceConflict` | 同 namespace 是否已有一个同名但控制器不拥有的 Service |
-| `PropagationTimeout` | EndpointSlice 的 endpoint 数、Pod 上的 `model-rollout/release` 标签 |
+| `PropagationTimeout` | EndpointSlice 的 endpoint 数、Pod 上的 `model-canary/release` 标签 |
 | `AnalysisInconclusive` | 指标端点、`analysis.metrics` 里的指标名、`analysis.endpoint` 是否指错端口 |
-| 改完 spec 不生效 | 是否命中 `lastFailedFingerprint`（`kubectl annotate mr <name> model-rollout/retry=<任意新值>` 强制重试） |
+| 改完 spec 不生效 | 是否命中 `lastFailedFingerprint`（`kubectl annotate mc <name> model-canary/retry=<任意新值>` 强制重试） |
 
 删 CR 会连同它的 Pod 一起删（ownerReference 级联）。先确认再删：
 
 ```bash
-kubectl delete mr <name>
+kubectl delete mc <name>
 make undeploy   # 卸载控制器
 make uninstall  # 清理 CRD 与 RBAC
 ```
@@ -344,10 +344,10 @@ pwsh -File .\hack\ps1\verify.ps1   # 提交前跑这一条：gen -> build -> vet
 1. **`spec.template` 必须是 `runtime.RawExtension`**。换成 `corev1.PodTemplateSpec` 会让
    controller-gen 把整个 PodSpec schema 展开进 CRD，从 24KB 变成 1.88MB。字段清洗在
    mutating webhook 里做，CRD 只做透传。
-2. **`AddToScheme` 里要注册具体类型**（`ModelRollout` / `ModelRolloutList`），否则运行时报
+2. **`AddToScheme` 里要注册具体类型**（`ModelCanary` / `ModelCanaryList`），否则运行时报
    `no kind is registered`。
 3. **测试里找仓库根要用 `runtime.Caller`**，不能用相对路径：Go 测试的工作目录是包目录，
    相对路径在不同调用方式下会指到别处。
 
-设计文档在仓库外的 `docs/`（`model-rollout-详细设计.md`、`model-rollout-项目设计.md` 的 D01–D75）；
+设计文档在仓库外的 `docs/`（`model-canary-详细设计.md`、`model-canary-项目设计.md` 的 D01–D75）；
 实跑记录见 `docs/实跑记录-本地集群.md`。

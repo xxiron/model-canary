@@ -65,7 +65,7 @@ const (
 // ProtocolOrDefault 把空值折成默认协议。
 //
 // 读协议一律走这里，不要在别处 switch 字符串。
-func (s ModelRolloutSpec) ProtocolOrDefault() string {
+func (s ModelCanarySpec) ProtocolOrDefault() string {
 	if s.Runtime.Protocol == "" {
 		return ProtocolOpenAI
 	}
@@ -75,7 +75,7 @@ func (s ModelRolloutSpec) ProtocolOrDefault() string {
 // PerformanceProbeEnabledOrDefault 返回是否做首 token 延迟验收。
 //
 // nil 按 true 处理：TTFT 门栏一直是默认生效的，改成默认关闭会静默削弱现网判据。
-func (s ModelRolloutSpec) PerformanceProbeEnabledOrDefault() bool {
+func (s ModelCanarySpec) PerformanceProbeEnabledOrDefault() bool {
 	if s.PerformanceProbeEnabled == nil {
 		return true
 	}
@@ -160,7 +160,7 @@ type RuntimeSnapshot struct {
 }
 
 // SnapshotOf 从 spec 生成运行配置快照（不含 Secret 哈希，那一步需要读集群）。
-func (s ModelRolloutSpec) SnapshotOf() *RuntimeSnapshot {
+func (s ModelCanarySpec) SnapshotOf() *RuntimeSnapshot {
 	return &RuntimeSnapshot{
 		Protocol:                s.ProtocolOrDefault(),
 		Model:                   strings.TrimSpace(s.Runtime.Model),

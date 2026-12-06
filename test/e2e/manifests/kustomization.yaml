@@ -8,8 +8,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-namespace: model-rollout-system
-namePrefix: model-rollout-
+namespace: model-canary-system
+namePrefix: model-canary-
 
 resources:
   - ../../../config/crd
@@ -19,7 +19,7 @@ resources:
 
 images:
   - name: controller
-    newName: model-rollout/manager
+    newName: model-canary/manager
     newTag: e2e
 
 patches:

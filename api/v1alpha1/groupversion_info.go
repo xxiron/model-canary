@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package v1alpha1 contains API Schema definitions for the modelrollout v1alpha1 API group.
+// Package v1alpha1 contains API Schema definitions for the modelcanary v1alpha1 API group.
 // +kubebuilder:object:generate=true
-// +groupName=modelrollout.model-rollout.io
+// +groupName=modelcanary.model-canary.io
 package v1alpha1
 
 import (
@@ -28,7 +28,7 @@ import (
 var (
 	// SchemeGroupVersion is group version used to register these objects.
 	// This name is used by applyconfiguration generators (e.g. controller-gen).
-	SchemeGroupVersion = schema.GroupVersion{Group: "modelrollout.model-rollout.io", Version: "v1alpha1"}
+	SchemeGroupVersion = schema.GroupVersion{Group: "modelcanary.model-canary.io", Version: "v1alpha1"}
 
 	// GroupVersion is an alias for SchemeGroupVersion, for backward compatibility.
 	GroupVersion = SchemeGroupVersion
@@ -37,10 +37,10 @@ var (
 	//
 	// 注意顺序：先注册 groupversion 元信息，再注册本 group 的具体类型。
 	// 两件事都要做——只管前者的话 AddToScheme 跑完 scheme 里仍然
-	// "no kind is registered for the type v1alpha1.ModelRollout"。
+	// "no kind is registered for the type v1alpha1.ModelCanary"。
 	SchemeBuilder = runtime.NewSchemeBuilder(func(scheme *runtime.Scheme) error {
 		metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
-		scheme.AddKnownTypes(SchemeGroupVersion, &ModelRollout{}, &ModelRolloutList{})
+		scheme.AddKnownTypes(SchemeGroupVersion, &ModelCanary{}, &ModelCanaryList{})
 		return nil
 	})
 

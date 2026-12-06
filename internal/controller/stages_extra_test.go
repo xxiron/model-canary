@@ -41,8 +41,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // ---- F2 的现场工厂 ----
@@ -51,7 +51,7 @@ import (
 //
 // 不调 traffic.Manager.EnsureService 来预置：切流用例要的是「切之前 selector 确实指着 stable」
 // 这份现场，直接建对象才能保证 SwitchTo 那一步真的发生了一次 Service 写入。
-func testService(cr *v1alpha1.ModelRollout, release string) *corev1.Service {
+func testService(cr *v1alpha1.ModelCanary, release string) *corev1.Service {
 	controller := true
 	blockOwnerDeletion := true
 	port := cr.Spec.ServicePort
@@ -61,7 +61,7 @@ func testService(cr *v1alpha1.ModelRollout, release string) *corev1.Service {
 			Namespace: cr.Namespace,
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion:         v1alpha1.GroupVersion.String(),
-				Kind:               "ModelRollout",
+				Kind:               "ModelCanary",
 				Name:               cr.Name,
 				UID:                cr.UID,
 				Controller:         &controller,
@@ -83,7 +83,7 @@ func testService(cr *v1alpha1.ModelRollout, release string) *corev1.Service {
 
 // endpointSlice 造一条属于 cr 的 EndpointSlice，readyIPv4 是「IPv4 且 ready」的 endpoint 数。
 // 4.3 的断言只数这两类，地址类型与 ready 条件都要能被区分开。
-func endpointSlice(cr *v1alpha1.ModelRollout, name string, readyIPv4 int) *discoveryv1.EndpointSlice {
+func endpointSlice(cr *v1alpha1.ModelCanary, name string, readyIPv4 int) *discoveryv1.EndpointSlice {
 	ready := true
 	endpoints := make([]discoveryv1.Endpoint, 0, readyIPv4)
 	for i := range readyIPv4 {
@@ -390,7 +390,7 @@ func TestScaleInInterruptsOnSpecChange(t *testing.T) {
 	oldHash := f.get().Status.ObservedSpecHash
 
 	// 用户缩容途中改了 revision。
-	f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
+	f.changeSpec(func(s *v1alpha1.ModelCanarySpec) {
 		s.Revision = "sha256:1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d"
 	})
 
@@ -436,7 +436,7 @@ func TestScaleInInterruptsOnSpecChange(t *testing.T) {
 //
 // 5.1 规定重算的触发条件落在 PodScheduled 的条件上（reason=Unschedulable），
 // 不看它的话，暂停调度 / 镜像拉不下来的 Pending 也会白跑一轮重算。
-func pendingUnschedulablePod(cr *v1alpha1.ModelRollout, release string, index int32, since time.Time) *corev1.Pod {
+func pendingUnschedulablePod(cr *v1alpha1.ModelCanary, release string, index int32, since time.Time) *corev1.Pod {
 	p := testPod(cr, release, index, false, since)
 	p.Status.Phase = corev1.PodPending
 	p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{

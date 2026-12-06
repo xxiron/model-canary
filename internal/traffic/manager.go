@@ -32,14 +32,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // ErrServiceConflict 表示同名 Service 已存在且 ownerReference 不是本 CR，不能接管（详细设计 4.2）。
-var ErrServiceConflict = errors.New("service already exists and is not owned by this ModelRollout")
+var ErrServiceConflict = errors.New("service already exists and is not owned by this ModelCanary")
 
-// kindModelRollout 是 ownerReference 里的 Kind。
-const kindModelRollout = "ModelRollout"
+// kindModelCanary 是 ownerReference 里的 Kind。
+const kindModelCanary = "ModelCanary"
 
 // Manager 是 TrafficManager。
 type Manager struct {
@@ -61,9 +61,9 @@ type Manager struct {
 // Service 的 name 与 CR 同名（详细设计 4.2「同名 Pod 或 Service 已存在且不归本 CR 管」），
 // ports 用数字型 targetPort 指向 servicePort：命名端口解析不上时 EndpointSlice 会整个空掉，
 // 而数字型 targetPort 与监听端口不一致时仍会生成条目，那部分靠探测兜（详细设计 4.3）。
-func (m *Manager) EnsureService(ctx context.Context, cr *v1alpha1.ModelRollout, release string) (map[string]string, error) {
+func (m *Manager) EnsureService(ctx context.Context, cr *v1alpha1.ModelCanary, release string) (map[string]string, error) {
 	if cr == nil {
-		return nil, errors.New("traffic: EnsureService 收到 nil ModelRollout")
+		return nil, errors.New("traffic: EnsureService 收到 nil ModelCanary")
 	}
 
 	selector := SelectorFor(cr.Name, release)
@@ -108,9 +108,9 @@ func (m *Manager) EnsureService(ctx context.Context, cr *v1alpha1.ModelRollout, 
 //
 // selector 已经是目标值（切流那一轮之后重启）时不再写 apiserver，把已持久化的
 // status.selectorSwitchedAt 原样返回，避免每一轮都把传播延迟的起点往后推。
-func (m *Manager) SwitchTo(ctx context.Context, cr *v1alpha1.ModelRollout, release string) (time.Time, error) {
+func (m *Manager) SwitchTo(ctx context.Context, cr *v1alpha1.ModelCanary, release string) (time.Time, error) {
 	if cr == nil {
-		return time.Time{}, errors.New("traffic: SwitchTo 收到 nil ModelRollout")
+		return time.Time{}, errors.New("traffic: SwitchTo 收到 nil ModelCanary")
 	}
 
 	selector := SelectorFor(cr.Name, release)
@@ -147,7 +147,7 @@ func (m *Manager) SwitchTo(ctx context.Context, cr *v1alpha1.ModelRollout, relea
 // 没等够时返回 *PropagationPendingError：它不是「等超时」，而是「还需要等多久」，
 // 调用方按 errors.As 取出来，用 pending.RequeueAfter() 填 RequeueAfter 后正常返回。
 // 等够了返回 nil。这条时间语义和 AssertEndpoints 的配置错误是两回事（详细设计 4.3）。
-func (m *Manager) WaitPropagation(ctx context.Context, cr *v1alpha1.ModelRollout, delay time.Duration) error {
+func (m *Manager) WaitPropagation(ctx context.Context, cr *v1alpha1.ModelCanary, delay time.Duration) error {
 	if delay <= 0 {
 		return nil
 	}
@@ -158,7 +158,7 @@ func (m *Manager) WaitPropagation(ctx context.Context, cr *v1alpha1.ModelRollout
 	}
 
 	if cr == nil {
-		return errors.New("traffic: WaitPropagation 收到 nil ModelRollout")
+		return errors.New("traffic: WaitPropagation 收到 nil ModelCanary")
 	}
 
 	switched := cr.Status.SelectorSwitchedAt
@@ -184,9 +184,9 @@ func (m *Manager) WaitPropagation(ctx context.Context, cr *v1alpha1.ModelRollout
 // 数量对不上说明 selector 写错、Pod 标签不匹配或命名端口解析错，属于配置问题，
 // 和 WaitPropagation 的时间问题分开报（详细设计 6.1 末段）。
 // release 只进错误信息：selector 已经锁定 release，断言数的是 Service 实际选中的 endpoint。
-func (m *Manager) AssertEndpoints(ctx context.Context, cr *v1alpha1.ModelRollout, release string, want int32) error {
+func (m *Manager) AssertEndpoints(ctx context.Context, cr *v1alpha1.ModelCanary, release string, want int32) error {
 	if cr == nil {
-		return errors.New("traffic: AssertEndpoints 收到 nil ModelRollout")
+		return errors.New("traffic: AssertEndpoints 收到 nil ModelCanary")
 	}
 
 	list := &discoveryv1.EndpointSliceList{}
@@ -278,7 +278,7 @@ func SelectorFor(crName string, release string) map[string]string {
 }
 
 // newService 按详细设计 4.2 造一个归本 CR 管的 Service。
-func newService(cr *v1alpha1.ModelRollout, namespace string, selector map[string]string) *corev1.Service {
+func newService(cr *v1alpha1.ModelCanary, namespace string, selector map[string]string) *corev1.Service {
 	port := cr.Spec.ServicePort
 	if port == 0 {
 		port = v1alpha1.DefaultServicePort
@@ -293,7 +293,7 @@ func newService(cr *v1alpha1.ModelRollout, namespace string, selector map[string
 			Namespace: namespace,
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion:         v1alpha1.GroupVersion.String(),
-				Kind:               kindModelRollout,
+				Kind:               kindModelCanary,
 				Name:               cr.Name,
 				UID:                cr.UID,
 				Controller:         &controller,
@@ -317,13 +317,13 @@ func newService(cr *v1alpha1.ModelRollout, namespace string, selector map[string
 //
 // 优先比 UID：CR 删了重建时 UID 会变，只比 name 会把上一代的对象误认成自己的。
 // CR 没带 UID（例如单测里手搓的对象）时退回比 APIVersion + Kind + Name。
-func ownedBy(svc *corev1.Service, cr *v1alpha1.ModelRollout) bool {
+func ownedBy(svc *corev1.Service, cr *v1alpha1.ModelCanary) bool {
 	for _, ref := range svc.OwnerReferences {
 		if cr.UID != "" && ref.UID == cr.UID {
 			return true
 		}
 		if cr.UID == "" && ref.APIVersion == v1alpha1.GroupVersion.String() &&
-			ref.Kind == kindModelRollout && ref.Name == cr.Name {
+			ref.Kind == kindModelCanary && ref.Name == cr.Name {
 			return true
 		}
 	}
@@ -350,7 +350,7 @@ func endpointHasIPv4(ep discoveryv1.Endpoint) bool {
 }
 
 // namespaceOf 取 CR 的 namespace，CR 上没写时退回 Manager.Namespace。
-func (m *Manager) namespaceOf(cr *v1alpha1.ModelRollout) string {
+func (m *Manager) namespaceOf(cr *v1alpha1.ModelCanary) string {
 	if cr.Namespace != "" {
 		return cr.Namespace
 	}

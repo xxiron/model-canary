@@ -35,7 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // 这些用例对应详细设计 5.2 的就绪判定流程图和 8.2 的退避策略。
@@ -251,8 +251,8 @@ func newPod(uid, release string, index int32, ip string, port int32) *corev1.Pod
 // 两个参数故意差得很远（详细设计 5.2 的 D0）：初始抑制窗口 60 秒，「最多容忍多久不服务」
 // 1200 秒。任何一处把 loadTimeoutSeconds 当成探测抑制窗口用，都会让
 // 「抑制窗口到期后开始探测」的用例失败，而不是悄悄跑偏。
-func testSpec(port int32) v1alpha1.ModelRolloutSpec {
-	return v1alpha1.ModelRolloutSpec{
+func testSpec(port int32) v1alpha1.ModelCanarySpec {
+	return v1alpha1.ModelCanarySpec{
 		Replicas:                 1,
 		ServicePort:              port,
 		ReadinessPath:            v1alpha1.ReadinessPathChatCompletions,
@@ -286,7 +286,7 @@ func closedTCPAddr(t *testing.T) *net.TCPAddr {
 	return addr
 }
 
-func mustProbe(t *testing.T, p *Prober1, pods []*corev1.Pod, spec v1alpha1.ModelRolloutSpec, state map[string]v1alpha1.ProbeState) ProbeAllResult {
+func mustProbe(t *testing.T, p *Prober1, pods []*corev1.Pod, spec v1alpha1.ModelCanarySpec, state map[string]v1alpha1.ProbeState) ProbeAllResult {
 	t.Helper()
 	got, err := p.ProbeAll(context.Background(), pods, spec, state)
 	if err != nil {
@@ -1292,7 +1292,7 @@ func TestProbeTimeoutFormula(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := probeTimeout(v1alpha1.ModelRolloutSpec{ReadinessTTFTMillis: tc.ms})
+			got := probeTimeout(v1alpha1.ModelCanarySpec{ReadinessTTFTMillis: tc.ms})
 			if got != tc.want {
 				t.Fatalf("probeTimeout(%dms) = %v, want %v", tc.ms, got, tc.want)
 			}
@@ -1301,7 +1301,7 @@ func TestProbeTimeoutFormula(t *testing.T) {
 
 	// 显式覆盖（测试和小超时场景用）。
 	p := &Prober1{Timeout: 123 * time.Millisecond}
-	if got := p.timeoutFor(v1alpha1.ModelRolloutSpec{ReadinessTTFTMillis: 9000}); got != 123*time.Millisecond {
+	if got := p.timeoutFor(v1alpha1.ModelCanarySpec{ReadinessTTFTMillis: 9000}); got != 123*time.Millisecond {
 		t.Fatalf("explicit Timeout override ignored, got %v", got)
 	}
 }

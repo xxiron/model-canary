@@ -24,9 +24,9 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/pod"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/pod"
 )
 
 // Route 是详细设计 4.1 的路由图。判定顺序是死的：
@@ -185,7 +185,7 @@ func TestRouteInFlightSpecChangeBeforeSwitchStaysRollout(t *testing.T) {
 
 // ---- helpers ----
 
-func mustRoute(t *testing.T, cr *v1alpha1.ModelRollout) Path {
+func mustRoute(t *testing.T, cr *v1alpha1.ModelCanary) Path {
 	t.Helper()
 	r := newRouterFor(cr)
 	got, err := r.Route(context.Background(), cr)
@@ -196,12 +196,12 @@ func mustRoute(t *testing.T, cr *v1alpha1.ModelRollout) Path {
 }
 
 // routedCR 造一个「已经在稳态运行」的对象：stable 存在，基准都已对齐。
-func routedCR() *v1alpha1.ModelRollout {
+func routedCR() *v1alpha1.ModelCanary {
 	cr := newTestCR("t", "default")
 
 	// stable 的 revision 与当前 spec 一致，stableTemplate 与当前模板一致。
 	tmpl := cr.Spec.Template
-	cr.Status = v1alpha1.ModelRolloutStatus{
+	cr.Status = v1alpha1.ModelCanaryStatus{
 		Phase:            v1alpha1.PhaseIdle,
 		StableRevision:   cr.Spec.Revision,
 		StableRelease:    "stablerelease",
@@ -231,12 +231,12 @@ func routedCR() *v1alpha1.ModelRollout {
 	return cr
 }
 
-func newRouterFor(cr *v1alpha1.ModelRollout) *Reconciler {
+func newRouterFor(cr *v1alpha1.ModelCanary) *Reconciler {
 	scheme := NewTestScheme()
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	return &Reconciler{

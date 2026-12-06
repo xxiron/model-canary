@@ -21,7 +21,7 @@ import (
 
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // 本文件是控制器的日志入口。
@@ -41,7 +41,7 @@ import (
 // logError 记录一个失败。err 为 nil 时退化成 logInfo。
 func (r *Reconciler) logError(
 	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
+	cr *v1alpha1.ModelCanary,
 	err error,
 	msg string,
 	kv ...any,
@@ -56,7 +56,7 @@ func (r *Reconciler) logError(
 // logInfo 记录一个低频但不常发生的事件（阶段迁移、容量结论、建删 Pod）。
 func (r *Reconciler) logInfo(
 	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
+	cr *v1alpha1.ModelCanary,
 	msg string,
 	kv ...any,
 ) {
@@ -64,7 +64,7 @@ func (r *Reconciler) logInfo(
 }
 
 // logKVs 返回 12.5 规定的固定 kv。
-func (r *Reconciler) logKVs(cr *v1alpha1.ModelRollout) []any {
+func (r *Reconciler) logKVs(cr *v1alpha1.ModelCanary) []any {
 	return []any{
 		"rollout", cr.Name,
 		"phase", string(cr.Status.Phase),

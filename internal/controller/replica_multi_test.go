@@ -28,8 +28,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 func TestMultiReplicaFirstDeploy(t *testing.T) {

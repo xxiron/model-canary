@@ -29,7 +29,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // ---- StatusStore ----
@@ -47,14 +47,14 @@ func TestStatusStorePatchesOnlyMutatedFields(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	store := &StatusStore{Client: c}
 	key := types.NamespacedName{Name: "t", Namespace: "default"}
 
 	// 只改 phase，别的字段一个都不碰。
-	if err := store.Patch(ctx, key, func(st *v1alpha1.ModelRolloutStatus) {
+	if err := store.Patch(ctx, key, func(st *v1alpha1.ModelCanaryStatus) {
 		st.Phase = v1alpha1.PhasePromoted
 	}); err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestStatusStoreAppendHistoryCapsAtFive(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(NewTestScheme()).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	store := &StatusStore{Client: c}
@@ -124,7 +124,7 @@ func TestStatusStoreAppendHistoryFillsFinishedAt(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(NewTestScheme()).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	store := &StatusStore{Client: c}

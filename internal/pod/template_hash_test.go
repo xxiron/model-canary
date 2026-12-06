@@ -25,7 +25,7 @@ import (
 )
 
 // TemplateHash 是详细设计 12.3 的第二套哈希：sha256(template 规范化 JSON)，全 64 位。
-// 它写进 Pod 的 model-rollout/template-hash 注解，是 release 的原像之一，
+// 它写进 Pod 的 model-canary/template-hash 注解，是 release 的原像之一，
 // 也是 D75 自愈「从 Pod 注解重算 release」的唯一依据。
 //
 // 因此它必须满足两条硬性质：

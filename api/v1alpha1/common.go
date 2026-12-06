@@ -23,7 +23,7 @@ package v1alpha1
 //   Label/Annotation -> 详细设计 2.3
 //   Default*        -> 详细设计 2.2（CRD schema 默认值的唯一来源）
 
-// Phase 是 ModelRollout 的阶段，共 12 个，取值集合见详细设计 3.1、3.2。
+// Phase 是 ModelCanary 的阶段，共 12 个，取值集合见详细设计 3.1、3.2。
 type Phase string
 
 const (
@@ -112,24 +112,24 @@ const (
 // 标签与注解，见详细设计 2.3。Pod 上写 name/revision/release 三个标签，
 // revision-full/template-hash/memory-bytes 写注解；CR 上只用 retry 注解。
 const (
-	LabelName     = "model-rollout/name"
-	LabelRevision = "model-rollout/revision"
-	LabelRelease  = "model-rollout/release"
+	LabelName     = "model-canary/name"
+	LabelRevision = "model-canary/revision"
+	LabelRelease  = "model-canary/release"
 
-	AnnotationRevisionFull = "model-rollout/revision-full"
-	AnnotationTemplateHash = "model-rollout/template-hash"
-	AnnotationMemoryBytes  = "model-rollout/memory-bytes"
-	AnnotationRetry        = "model-rollout/retry"
+	AnnotationRevisionFull = "model-canary/revision-full"
+	AnnotationTemplateHash = "model-canary/template-hash"
+	AnnotationMemoryBytes  = "model-canary/memory-bytes"
+	AnnotationRetry        = "model-canary/retry"
 
 	// LabelNodeGPUMemoryBytes 是节点上的显存标签，容量计算的唯一显存来源（详细设计 5.1）。
-	LabelNodeGPUMemoryBytes = "model-rollout/gpu-memory-bytes"
+	LabelNodeGPUMemoryBytes = "model-canary/gpu-memory-bytes"
 )
 
 // ProbePassedCondition 是注入 Pod readinessGates 的条件名，写死成常量（详细设计 2.2）。
-const ProbePassedCondition = "model-rollout/ProbePassed"
+const ProbePassedCondition = "model-canary/ProbePassed"
 
 // Finalizer 由控制器自己加和摘（详细设计 4.1）。
-const Finalizer = "model-rollout.io/finalizer"
+const Finalizer = "model-canary.io/finalizer"
 
 // 容器端口与 GPU 资源名，webhook 校验与 PodManager 都要用。
 const ResourceNvidiaGPU = "nvidia.com/gpu"
@@ -168,7 +168,7 @@ const (
 	//
 	// 取 30 秒，语义对标 k8s 的 initialDelaySeconds。它只决定什么时候开始看，
 	// 所以宁小勿大：探早了只是浪费几次请求，探晚了一天都在瞎等。
-	// 和 loadTimeoutSeconds（1200）方向相反，两个参数分工见 modelrollout_types.go。
+	// 和 loadTimeoutSeconds（1200）方向相反，两个参数分工见 modelcanary_types.go。
 	DefaultProbeInitialDelaySeconds int32 = 30
 	DefaultMaxRebuildAttempts       int32 = 5
 	DefaultReadinessTTFTMillis      int32 = 2000

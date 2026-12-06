@@ -28,14 +28,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // ---- 夹具补充 ----
 
 // changeSpec 模拟用户 kubectl apply 改 spec，返回改后的入口视图。
-func (f *stageFixture) changeSpec(mutate func(*v1alpha1.ModelRolloutSpec)) *v1alpha1.ModelRollout {
+func (f *stageFixture) changeSpec(mutate func(*v1alpha1.ModelCanarySpec)) *v1alpha1.ModelCanary {
 	f.t.Helper()
 	cr := f.get()
 	mutate(&cr.Spec)
@@ -46,7 +46,7 @@ func (f *stageFixture) changeSpec(mutate func(*v1alpha1.ModelRolloutSpec)) *v1al
 }
 
 // syncObservedSpecHash 把 observedSpecHash 对齐到当前 spec，模拟「本轮发布规格就是当前 spec」。
-func syncObservedSpecHash(t *testing.T, cr *v1alpha1.ModelRollout) {
+func syncObservedSpecHash(t *testing.T, cr *v1alpha1.ModelCanary) {
 	t.Helper()
 	fp, err := SpecFingerprint(cr.Spec)
 	if err != nil {
@@ -57,7 +57,7 @@ func syncObservedSpecHash(t *testing.T, cr *v1alpha1.ModelRollout) {
 
 // stalledTimes 把「阶段已经停够久」的三个时间字段写成同一时刻，
 // 并把 lastReconcileAt 留在当下（排除排队豁免，3.3）。
-func stalledTimes(cr *v1alpha1.ModelRollout, stalledFor time.Duration) {
+func stalledTimes(cr *v1alpha1.ModelCanary, stalledFor time.Duration) {
 	start := fixtureClock().Add(-stalledFor)
 	cr.Status.PhaseStartedAt = timePtr(start)
 	cr.Status.LastProgressAt = timePtr(start)
@@ -67,7 +67,7 @@ func stalledTimes(cr *v1alpha1.ModelRollout, stalledFor time.Duration) {
 
 // runningNotReadyPod 造一个「容器 Running、还没过 gate」的 Pod（加载期现场，5.2）。
 // testPod 的 Status 里只有 gate condition；加载期判定要看 ContainerStatuses。
-func runningNotReadyPod(cr *v1alpha1.ModelRollout, release string, index int32, startedAt time.Time) *corev1.Pod {
+func runningNotReadyPod(cr *v1alpha1.ModelCanary, release string, index int32, startedAt time.Time) *corev1.Pod {
 	p := testPod(cr, release, index, false, startedAt)
 	p.Status.Phase = corev1.PodRunning
 	p.Status.ContainerStatuses = []corev1.ContainerStatus{{
@@ -343,7 +343,7 @@ func TestAbortDeletesCanaryAndReturnsToIdle(t *testing.T) {
 	oldHash := before.Status.ObservedSpecHash
 
 	// 用户改了 revision：新 spec 要重新走 Preflight。
-	f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
+	f.changeSpec(func(s *v1alpha1.ModelCanarySpec) {
 		s.Revision = "sha256:ccccddddeeeeffffccccddddeeeeffffccccddddeeeeffffccccddddeeeeff33"
 	})
 	// 走完整一轮 Reconcile（路由 + 推进 + 末尾刷基准），abort 的「不刷基准」必须端到端成立。
@@ -381,7 +381,7 @@ func TestAbortDeletesCanaryAndReturnsToIdle(t *testing.T) {
 func TestRejectEmitsEventAndKeepsPhase(t *testing.T) {
 	f, _, canary := inflightScaleOutFixture(t, v1alpha1.ConflictPolicyReject)
 	// 同时改副本数：进行中的阶段不响应它，observedReplicas 不能被刷。
-	f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
+	f.changeSpec(func(s *v1alpha1.ModelCanarySpec) {
 		s.Revision = "sha256:ddddddddddddddddeeeeeeeeeeeeeeeeffffffffffffffff000000000000000044"
 		s.Replicas = 3
 	})
@@ -444,7 +444,7 @@ func TestFirstDeploySpecChangeDeletesPodsAndReturnsToIdle(t *testing.T) {
 	f := newStageFixture(t, cr, testNode("n1", 120<<30, 4, 1),
 		testPod(cr, release, 0, false, fixtureClock()))
 
-	got := f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
+	got := f.changeSpec(func(s *v1alpha1.ModelCanarySpec) {
 		s.Revision = "sha256:eeeeffff00001111eeeeffff00001111eeeeffff00001111eeeeffff00001155"
 	})
 	if _, err := f.r.advance(f.ctx(), got); err != nil {
@@ -487,7 +487,7 @@ func TestPostSwitchSpecChangeRollsBack(t *testing.T) {
 		testPod(cr, stable, 0, true, fixtureClock()),
 		testPod(cr, canary, 0, true, fixtureClock()))
 
-	got := f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
+	got := f.changeSpec(func(s *v1alpha1.ModelCanarySpec) {
 		s.Revision = "sha256:0000111122223333000011112222333300001111222233330000111122226666"
 	})
 	if _, err := f.r.advance(f.ctx(), got); err != nil {
@@ -520,7 +520,7 @@ func TestAbortWaitsForTerminatingCanary(t *testing.T) {
 		}
 	}
 
-	got := f.changeSpec(func(s *v1alpha1.ModelRolloutSpec) {
+	got := f.changeSpec(func(s *v1alpha1.ModelCanarySpec) {
 		s.Revision = "sha256:7777888899990000777788889999000077778888999900007777888899990011"
 	})
 	if _, err := f.r.advance(f.ctx(), got); err != nil {
@@ -558,7 +558,7 @@ func TestBaselineAbortInProgressRefreshesNothing(t *testing.T) {
 	cr.Status.ObservedRetry = "old-retry"
 
 	f := newStageFixture(t, cr)
-	f.setStatus(func(st *v1alpha1.ModelRolloutStatus) {
+	f.setStatus(func(st *v1alpha1.ModelCanaryStatus) {
 		// abort 等待轮：阶段没变，只把原因写成 SpecConflict。
 		st.PhaseReason = v1alpha1.ReasonSpecConflict
 	})

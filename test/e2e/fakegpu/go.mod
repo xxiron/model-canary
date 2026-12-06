@@ -1,4 +1,4 @@
-module github.com/xxiron/model-rollout/test/e2e/fakegpu
+module github.com/xxiron/model-canary/test/e2e/fakegpu
 
 go 1.26.0
 

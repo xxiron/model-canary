@@ -22,7 +22,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // 本文件是详细设计 4.1 路由图的实现：回答「这一轮该走哪条路」。
@@ -38,7 +38,7 @@ import (
 //   - Failed 是终态，三个基准任一变化都算重启信号，包括只改 replicas，这时不看 conflictPolicy。
 
 // Route 返回这一轮该走的路（详细设计 4.1）。
-func (r *Reconciler) Route(ctx context.Context, cr *v1alpha1.ModelRollout) (Path, error) {
+func (r *Reconciler) Route(ctx context.Context, cr *v1alpha1.ModelCanary) (Path, error) {
 	st := cr.Status
 
 	// phase 为空要当成 Idle。全新对象在 status 还没写之前 phase 就是零值，
@@ -79,7 +79,7 @@ func (r *Reconciler) Route(ctx context.Context, cr *v1alpha1.ModelRollout) (Path
 }
 
 // routeIdle 实现 4.1 路由图里 F/H/J 那一片。
-func (r *Reconciler) routeIdle(ctx context.Context, cr *v1alpha1.ModelRollout) (Path, error) {
+func (r *Reconciler) routeIdle(ctx context.Context, cr *v1alpha1.ModelCanary) (Path, error) {
 	st := cr.Status
 
 	// 首次创建：还没有任何基准。
@@ -138,7 +138,7 @@ func (r *Reconciler) routeIdle(ctx context.Context, cr *v1alpha1.ModelRollout) (
 }
 
 // routeInFlightSpecChange 处理进行中阶段收到 spec 变更（4.1 的 G2/G3/G7/G9）。
-func (r *Reconciler) routeInFlightSpecChange(cr *v1alpha1.ModelRollout) (Path, error) {
+func (r *Reconciler) routeInFlightSpecChange(cr *v1alpha1.ModelCanary) (Path, error) {
 	st := cr.Status
 
 	// G9：ScaleIn 阶段 spec 变了 -> 停止缩容，按 4.8 把 stable 补回 replicas，回 Idle。
@@ -177,7 +177,7 @@ func (r *Reconciler) routeInFlightSpecChange(cr *v1alpha1.ModelRollout) (Path, e
 // 只改 retry 是 Failed 的软出口（4.1 第 611 行），发布中途改它不该把正在进行的发布打断。
 func (r *Reconciler) handleInFlightSpecChange(
 	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
+	cr *v1alpha1.ModelCanary,
 ) (bool, ReconcileResult, error) {
 	if !isInFlightPhase(cr.Status.Phase) || !r.specChangedSinceObserved(cr) {
 		return false, ReconcileResult{}, nil
@@ -216,7 +216,7 @@ func (r *Reconciler) handleInFlightSpecChange(
 // 直接删 canary 用新 spec 重走，中断持续到新版本就绪为止，比「先恢复旧版本再发布」短。
 func (r *Reconciler) abortRelease(
 	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
+	cr *v1alpha1.ModelCanary,
 	message string,
 ) (bool, ReconcileResult, error) {
 	_ = r.Events.EmitWarning(cr, v1alpha1.ReasonSpecConflict, message)
@@ -230,7 +230,7 @@ func (r *Reconciler) abortRelease(
 			// 还有 terminating 的：本轮不动任何基准，5 秒后再看。
 			// phaseReason 写成 SpecConflict，让 baselinePlanFor 认出「abort 还没走完」，
 			// 本轮末尾不刷基准（4.1 第 560 行：不刷基准是关键）。
-			if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelRolloutStatus) {
+			if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelCanaryStatus) {
 				st.PhaseReason = v1alpha1.ReasonSpecConflict
 			}); err != nil {
 				return true, ReconcileResult{}, err
@@ -242,7 +242,7 @@ func (r *Reconciler) abortRelease(
 	// 12.7：回 Idle 时清 activeRevision / activeRelease / activeTemplate。
 	// 只清 activeRevision 不够：selectorRelease 会退化成残留的 activeRelease，
 	// 让下一轮 enterPreflight 误判「新发布一开始就是中断状态」。
-	if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelRolloutStatus) {
+	if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelCanaryStatus) {
 		st.ActiveRevision = ""
 		st.ActiveRelease = ""
 		st.ActiveTemplate = nil
@@ -261,7 +261,7 @@ func (r *Reconciler) abortRelease(
 // 刷完这两个基准，下一次进入 Idle 时不会每轮重写一遍 Event。
 func (r *Reconciler) rejectInFlightSpecChange(
 	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
+	cr *v1alpha1.ModelCanary,
 ) (bool, ReconcileResult, error) {
 	fingerprint, err := SpecFingerprint(cr.Spec)
 	if err != nil {
@@ -272,7 +272,7 @@ func (r *Reconciler) rejectInFlightSpecChange(
 		fmt.Sprintf("发布进行中，忽略本次 spec 变更（conflictPolicy=reject）；被忽略的 revision=%s",
 			cr.Spec.Revision))
 
-	if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelRolloutStatus) {
+	if err := r.patchStatus(ctx, cr, func(st *v1alpha1.ModelCanaryStatus) {
 		// 12.8：phase 不变，只把原因写在 phaseReason 上。
 		st.PhaseReason = v1alpha1.ReasonSpecConflict
 		st.ObservedSpecHash = fingerprint
@@ -285,7 +285,7 @@ func (r *Reconciler) rejectInFlightSpecChange(
 }
 
 // routeFailed 处理 Failed 终态的三个出口（详细设计 3.2、4.7）。
-func (r *Reconciler) routeFailed(ctx context.Context, cr *v1alpha1.ModelRollout) (Path, error) {
+func (r *Reconciler) routeFailed(ctx context.Context, cr *v1alpha1.ModelCanary) (Path, error) {
 	st := cr.Status
 
 	// 出口一：spec 或 retry 注解变更。
@@ -311,7 +311,7 @@ func (r *Reconciler) routeFailed(ctx context.Context, cr *v1alpha1.ModelRollout)
 
 // specChangedSinceObserved 判断 spec 指纹是否与 status 里记的不同。
 // observedSpecHash 为空视为首次处理，跳过冲突判定（详细设计 3.3 末段）。
-func (r *Reconciler) specChangedSinceObserved(cr *v1alpha1.ModelRollout) bool {
+func (r *Reconciler) specChangedSinceObserved(cr *v1alpha1.ModelCanary) bool {
 	if cr.Status.ObservedSpecHash == "" {
 		return false
 	}
@@ -323,18 +323,18 @@ func (r *Reconciler) specChangedSinceObserved(cr *v1alpha1.ModelRollout) bool {
 }
 
 // replicasChangedSinceObserved 判断副本数是否与快照不同。
-func (r *Reconciler) replicasChangedSinceObserved(cr *v1alpha1.ModelRollout) bool {
+func (r *Reconciler) replicasChangedSinceObserved(cr *v1alpha1.ModelCanary) bool {
 	return cr.Status.ObservedReplicas != cr.Spec.Replicas
 }
 
 // retryChangedSinceObserved 判断 retry 注解是否与快照不同（详细设计 4.1）。
 // retry 是 Failed 唯一的软出口：用户改注解说不了 spec，只比指纹的话改动无任何反应。
-func (r *Reconciler) retryChangedSinceObserved(cr *v1alpha1.ModelRollout) bool {
+func (r *Reconciler) retryChangedSinceObserved(cr *v1alpha1.ModelCanary) bool {
 	return cr.Annotations[v1alpha1.AnnotationRetry] != cr.Status.ObservedRetry
 }
 
 // specEqualsStable 判断当前 spec 是否「revision 与 template 都等于 stable 的」（人工回滚入口）。
-func (r *Reconciler) specEqualsStable(cr *v1alpha1.ModelRollout) bool {
+func (r *Reconciler) specEqualsStable(cr *v1alpha1.ModelCanary) bool {
 	st := cr.Status
 	if st.StableRevision == "" || st.StableTemplate == nil {
 		return false
@@ -356,7 +356,7 @@ func (r *Reconciler) specEqualsStable(cr *v1alpha1.ModelRollout) bool {
 
 // selectorPointsToCanary 判断 Service 现在的 selector 是否已经不指向 stable release。
 // 优先用 status.serviceSelector（控制器自己写的基准），没有就退化为「有 activeRelease 且不等于 stable」。
-func (r *Reconciler) selectorPointsToCanary(cr *v1alpha1.ModelRollout) bool {
+func (r *Reconciler) selectorPointsToCanary(cr *v1alpha1.ModelCanary) bool {
 	st := cr.Status
 	sel := st.ServiceSelector
 	if rel, ok := sel[v1alpha1.LabelRelease]; ok && rel != "" {
@@ -372,12 +372,12 @@ func (r *Reconciler) selectorPointsToCanary(cr *v1alpha1.ModelRollout) bool {
 //
 // 返回值故意忽略：清指纹是「尽力而为」的辅助动作，清不掉不影响本轮路由结论——
 // 指纹仍然命中时 Route 会返回 RollbackBlocked，下一轮还会再试一次，不会误发布。
-func (r *Reconciler) clearLastFailedFingerprint(ctx context.Context, cr *v1alpha1.ModelRollout) {
+func (r *Reconciler) clearLastFailedFingerprint(ctx context.Context, cr *v1alpha1.ModelCanary) {
 	if cr.Status.LastFailedFingerprint == "" {
 		return
 	}
 	_ = r.Status.Patch(ctx, client.ObjectKeyFromObject(cr),
-		func(st *v1alpha1.ModelRolloutStatus) {
+		func(st *v1alpha1.ModelCanaryStatus) {
 			st.LastFailedFingerprint = ""
 			st.RetryCount = 0
 			st.RebuildAttempts = nil
@@ -385,7 +385,7 @@ func (r *Reconciler) clearLastFailedFingerprint(ctx context.Context, cr *v1alpha
 }
 
 // noPodsForRelease 判断某个 release 是否已经没有 Pod（包括 terminating 的）。
-func (r *Reconciler) noPodsForRelease(ctx context.Context, cr *v1alpha1.ModelRollout, release string) bool {
+func (r *Reconciler) noPodsForRelease(ctx context.Context, cr *v1alpha1.ModelCanary, release string) bool {
 	if release == "" {
 		return true
 	}
@@ -408,7 +408,7 @@ func (r *Reconciler) noPodsForRelease(ctx context.Context, cr *v1alpha1.ModelRol
 // nodeSnapshotChanged 比较节点集合与「节点名 -> 显存标签」映射（详细设计 3.3 末段）。
 // 空值按匹配处理：按不匹配的话每轮都会判「节点变了」直接回 Idle，
 // 容量不够时形成 Failed 和 Idle 反复抖，TTL 永远到不了。
-func (r *Reconciler) nodeSnapshotChanged(ctx context.Context, cr *v1alpha1.ModelRollout) bool {
+func (r *Reconciler) nodeSnapshotChanged(ctx context.Context, cr *v1alpha1.ModelCanary) bool {
 	current := r.nodeSnapshot(ctx)
 	recorded := cr.Status.NodeSnapshot
 

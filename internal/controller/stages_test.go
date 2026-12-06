@@ -43,12 +43,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/analyze"
-	"github.com/xxiron/model-rollout/internal/capacity"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/pod"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/analyze"
+	"github.com/xxiron/model-canary/internal/capacity"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/pod"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // discardAnalyzer 造 5.3 的「这个点丢弃」现场（首个采样点 / histogram 回退）。
@@ -93,7 +93,7 @@ func newStageFixture(t *testing.T, objs ...client.Object) *stageFixture {
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(objs...).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		Build()
 
 	clk := clock.NewFake(fixtureClock())
@@ -130,9 +130,9 @@ func (f *stageFixture) key() types.NamespacedName {
 }
 
 // get 重新读一份 CR，模拟下一轮 reconcile 的入口视图。
-func (f *stageFixture) get() *v1alpha1.ModelRollout {
+func (f *stageFixture) get() *v1alpha1.ModelCanary {
 	f.t.Helper()
-	cr := &v1alpha1.ModelRollout{}
+	cr := &v1alpha1.ModelCanary{}
 	if err := f.c.Get(f.ctx(), f.key(), cr); err != nil {
 		f.t.Fatalf("读 CR: %v", err)
 	}
@@ -140,7 +140,7 @@ func (f *stageFixture) get() *v1alpha1.ModelRollout {
 }
 
 // setStatus 直接改 status 子资源，用来把对象摆到某个阶段的现场。
-func (f *stageFixture) setStatus(mutate func(*v1alpha1.ModelRolloutStatus)) {
+func (f *stageFixture) setStatus(mutate func(*v1alpha1.ModelCanaryStatus)) {
 	f.t.Helper()
 	cr := f.get()
 	mutate(&cr.Status)
@@ -246,7 +246,7 @@ func testNode(name string, totalBytes int64, gpus, mult int64) *corev1.Node {
 }
 
 // templateOf 取 spec.template。
-func templateOf(t *testing.T, cr *v1alpha1.ModelRollout) *corev1.PodTemplateSpec {
+func templateOf(t *testing.T, cr *v1alpha1.ModelCanary) *corev1.PodTemplateSpec {
 	t.Helper()
 	tmpl, err := cr.Spec.PodTemplate()
 	if err != nil || tmpl == nil {
@@ -256,7 +256,7 @@ func templateOf(t *testing.T, cr *v1alpha1.ModelRollout) *corev1.PodTemplateSpec
 }
 
 // publicationOf 按实现同口径算一次发布的 (digest, release, templateHash, 落盘模板)。
-func publicationOf(t *testing.T, cr *v1alpha1.ModelRollout) (string, string, string, *runtime.RawExtension) {
+func publicationOf(t *testing.T, cr *v1alpha1.ModelCanary) (string, string, string, *runtime.RawExtension) {
 	t.Helper()
 	tmpl := templateOf(t, cr)
 	th, err := pod.TemplateContentHash(tmpl)
@@ -271,7 +271,7 @@ func publicationOf(t *testing.T, cr *v1alpha1.ModelRollout) (string, string, str
 }
 
 // makePublication 把 CR 摆到「已经进过 Preflight」的现场（activeRevision 等已写）。
-func makePublication(t *testing.T, cr *v1alpha1.ModelRollout, revision string) string {
+func makePublication(t *testing.T, cr *v1alpha1.ModelCanary, revision string) string {
 	t.Helper()
 	cr.Spec.Revision = revision
 	digest, release, th, raw := publicationOf(t, cr)
@@ -283,7 +283,7 @@ func makePublication(t *testing.T, cr *v1alpha1.ModelRollout, revision string) s
 }
 
 // makeStable 把 CR 摆到「已经有一次成功的发布」的现场。
-func makeStable(t *testing.T, cr *v1alpha1.ModelRollout, revision string) string {
+func makeStable(t *testing.T, cr *v1alpha1.ModelCanary, revision string) string {
 	t.Helper()
 	release := makePublication(t, cr, revision)
 	tmpl := templateOf(t, cr)
@@ -310,7 +310,7 @@ func makeStable(t *testing.T, cr *v1alpha1.ModelRollout, revision string) string
 }
 
 // testPod 造一个属于某 release 某序号的 Pod（标签与注解齐全，可按 D75 重算 release）。
-func testPod(cr *v1alpha1.ModelRollout, release string, index int32, ready bool, seenAt time.Time) *corev1.Pod {
+func testPod(cr *v1alpha1.ModelCanary, release string, index int32, ready bool, seenAt time.Time) *corev1.Pod {
 	tmpl := &corev1.PodTemplateSpec{}
 	if raw, err := cr.Spec.PodTemplate(); err == nil && raw != nil {
 		tmpl = raw
@@ -954,7 +954,7 @@ func TestBaselineAbortRoundRefreshNothing(t *testing.T) {
 
 	f := newStageFixture(t, cr)
 	// 模拟 abort：本轮已经把 phase 写回 Idle 并清了 activeRevision。
-	f.setStatus(func(st *v1alpha1.ModelRolloutStatus) {
+	f.setStatus(func(st *v1alpha1.ModelCanaryStatus) {
 		st.Phase = v1alpha1.PhaseIdle
 		st.ActiveRevision = ""
 		st.ActiveRelease = ""
@@ -979,7 +979,7 @@ func TestBaselineFailedToIdleRefreshNothing(t *testing.T) {
 	cr.Status.ObservedReplicas = 1
 
 	f := newStageFixture(t, cr)
-	f.setStatus(func(st *v1alpha1.ModelRolloutStatus) {
+	f.setStatus(func(st *v1alpha1.ModelCanaryStatus) {
 		st.Phase = v1alpha1.PhaseIdle
 	})
 	entered := f.get()
@@ -1078,7 +1078,7 @@ func TestClassifyErrorRetriesThenExhausts(t *testing.T) {
 	backoff := make([]int32, 0, 5)
 	for range 5 {
 		got := f.get()
-		conflict := apierrors.NewConflict(schema.GroupResource{Group: "modelrollout", Resource: "modelrollouts"}, "demo", nil)
+		conflict := apierrors.NewConflict(schema.GroupResource{Group: "modelcanary", Resource: "modelcanaries"}, "demo", nil)
 		res := f.r.classifyError(f.ctx(), got, conflict, ReconcileResult{})
 		backoff = append(backoff, res.AfterSeconds)
 		f.clk.Advance(time.Second)

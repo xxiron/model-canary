@@ -35,13 +35,13 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/analyze"
-	"github.com/xxiron/model-rollout/internal/capacity"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/pod"
-	"github.com/xxiron/model-rollout/internal/probe"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/analyze"
+	"github.com/xxiron/model-canary/internal/capacity"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/pod"
+	"github.com/xxiron/model-canary/internal/probe"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // 这个套件跑 envtest：一个真实的 apiserver + etcd，没有 kubelet、没有 CNI。
@@ -105,7 +105,7 @@ var _ = AfterSuite(func() {
 func NewTestScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	utilRuntimeMust(clientgoscheme.AddToScheme(s))
-	utilRuntimeMust(modelrolloutv1alpha1.AddToScheme(s))
+	utilRuntimeMust(modelcanaryv1alpha1.AddToScheme(s))
 	return s
 }
 
@@ -141,8 +141,8 @@ type stubProber struct {
 // 断言 stub 满足接口。
 var _ probe.Prober = stubProber{}
 
-func (s stubProber) ProbeAll(_ context.Context, pods []*corev1.Pod, _ modelrolloutv1alpha1.ModelRolloutSpec, state map[string]modelrolloutv1alpha1.ProbeState) (probe.ProbeAllResult, error) {
-	out := probe.ProbeAllResult{States: map[string]modelrolloutv1alpha1.ProbeState{}}
+func (s stubProber) ProbeAll(_ context.Context, pods []*corev1.Pod, _ modelcanaryv1alpha1.ModelCanarySpec, state map[string]modelcanaryv1alpha1.ProbeState) (probe.ProbeAllResult, error) {
+	out := probe.ProbeAllResult{States: map[string]modelcanaryv1alpha1.ProbeState{}}
 	for _, p := range pods {
 		out.Results = append(out.Results, probe.ProbeResult{
 			PodName: p.Name,
@@ -161,11 +161,11 @@ type stubAnalyzer struct {
 
 var _ analyze.Analyzer = stubAnalyzer{}
 
-func (s stubAnalyzer) SampleWithTarget(_ context.Context, _ []*corev1.Pod, _ analyze.Target, _ []modelrolloutv1alpha1.MetricRule) analyze.Sample {
+func (s stubAnalyzer) SampleWithTarget(_ context.Context, _ []*corev1.Pod, _ analyze.Target, _ []modelcanaryv1alpha1.MetricRule) analyze.Sample {
 	return analyze.Sample{Collected: true}
 }
 
-func (s stubAnalyzer) Judge(_ analyze.Sample, _ []modelrolloutv1alpha1.MetricRule) analyze.Verdict {
+func (s stubAnalyzer) Judge(_ analyze.Sample, _ []modelcanaryv1alpha1.MetricRule) analyze.Verdict {
 	return analyze.Verdict{Pass: s.pass}
 }
 

@@ -21,11 +21,11 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/xxiron/model-rollout/internal/analyze"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/pod"
-	"github.com/xxiron/model-rollout/internal/probe"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	"github.com/xxiron/model-canary/internal/analyze"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/pod"
+	"github.com/xxiron/model-canary/internal/probe"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // Path 是 Reconciler 内部的路由结论，不进 status（详细设计 6.1）。
@@ -83,7 +83,7 @@ func NewReconciler(mgr ctrl.Manager) *Reconciler {
 		// GetEventRecorderFor 是旧 events API，新的 GetEventRecorder 换的是另一套类型，
 		// 事件记录器整条链路（去重、9.1 计数）都建在旧接口上，迁移要一起改，单开一轮做。
 		//nolint:staticcheck // 见上
-		Events:  NewEventRecorder(mgr.GetEventRecorderFor("modelrollout-controller"), nil),
+		Events:  NewEventRecorder(mgr.GetEventRecorderFor("modelcanary-controller"), nil),
 		SM:      StateMachine{},
 		Pods:    &pod.Manager{Client: mgr.GetClient()},
 		Traffic: &traffic.Manager{Client: mgr.GetClient()},

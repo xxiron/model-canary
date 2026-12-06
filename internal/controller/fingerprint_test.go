@@ -25,7 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // spec 指纹是详细设计 12.3 的第一套哈希，只覆盖 revision 和 template 两个字段。
@@ -173,7 +173,7 @@ func TestEngineFingerprintDiffersFromSpecFingerprint(t *testing.T) {
 
 // ---- helpers ----
 
-func mustFingerprint(t *testing.T, a, b v1alpha1.ModelRolloutSpec) (string, string) {
+func mustFingerprint(t *testing.T, a, b v1alpha1.ModelCanarySpec) (string, string) {
 	t.Helper()
 	fa, err := SpecFingerprint(a)
 	if err != nil {
@@ -187,8 +187,8 @@ func mustFingerprint(t *testing.T, a, b v1alpha1.ModelRolloutSpec) (string, stri
 }
 
 // specOf 造一份最小 spec，模板只带一个容器和一个镜像。
-func specOf(revision, image string) v1alpha1.ModelRolloutSpec {
-	s := v1alpha1.ModelRolloutSpec{
+func specOf(revision, image string) v1alpha1.ModelCanarySpec {
+	s := v1alpha1.ModelCanarySpec{
 		Replicas:         1,
 		Revision:         revision,
 		ModelMemoryBytes: 20 << 30,
@@ -199,8 +199,8 @@ func specOf(revision, image string) v1alpha1.ModelRolloutSpec {
 	return s
 }
 
-func specWithLabels(labels map[string]string) v1alpha1.ModelRolloutSpec {
-	s := v1alpha1.ModelRolloutSpec{
+func specWithLabels(labels map[string]string) v1alpha1.ModelCanarySpec {
+	s := v1alpha1.ModelCanarySpec{
 		Replicas:         1,
 		Revision:         "sha256:aaa",
 		ModelMemoryBytes: 20 << 30,

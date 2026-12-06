@@ -42,23 +42,23 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	modelrolloutv1alpha1 "github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/capacity"
-	"github.com/xxiron/model-rollout/internal/clock"
-	"github.com/xxiron/model-rollout/internal/pod"
-	"github.com/xxiron/model-rollout/internal/traffic"
+	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/capacity"
+	"github.com/xxiron/model-canary/internal/clock"
+	"github.com/xxiron/model-canary/internal/pod"
+	"github.com/xxiron/model-canary/internal/traffic"
 )
 
 // 本轮算出来的几个「下次时间」（详细设计 12.6）。同一轮里取最小值，用 mergeRequeue。
 const (
 	// steadyIntervalSeconds 是稳态巡检间隔（12.6）。
-	steadyIntervalSeconds int32 = modelrolloutv1alpha1.DefaultSteadyStateIntervalSeconds
+	steadyIntervalSeconds int32 = modelcanaryv1alpha1.DefaultSteadyStateIntervalSeconds
 	// probeRetrySeconds 是探测失败后的重试间隔（8.2：固定 5 秒）。
-	probeRetrySeconds int32 = modelrolloutv1alpha1.DefaultProbeRetryIntervalSeconds
+	probeRetrySeconds int32 = modelcanaryv1alpha1.DefaultProbeRetryIntervalSeconds
 	// analysisSampleSeconds 是观察期采样间隔（5.3：每 10 秒一次）。
-	analysisSampleSeconds int32 = modelrolloutv1alpha1.DefaultAnalysisSampleIntervalSeconds
+	analysisSampleSeconds int32 = modelcanaryv1alpha1.DefaultAnalysisSampleIntervalSeconds
 	// warmupWaveSeconds 是预热波次间隔（5.2：发完一波 RequeueAfter 3 秒）。
-	warmupWaveSeconds int32 = modelrolloutv1alpha1.DefaultWarmupWaveIntervalSeconds
+	warmupWaveSeconds int32 = modelcanaryv1alpha1.DefaultWarmupWaveIntervalSeconds
 	// apiErrorIntervalSeconds 是 4xx / 退避耗尽后的固定重排间隔（8.1：30 秒）。
 	apiErrorIntervalSeconds int32 = 30
 )
@@ -80,7 +80,7 @@ var errStableTemplateHashMismatch = errors.New(
 //
 // 「中止发布」只删本次发布创建的 Pod（activeRelease 与 stableRelease 不同时才存在这种 Pod）。
 // 不删正在服务的 stable 副本：删 CR 不该顺带把线上打空，Pod 会随 namespace 一起清掉。
-func (r *Reconciler) finalize(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) error {
+func (r *Reconciler) finalize(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary) error {
 	if err := r.abortInFlight(ctx, cr); err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (r *Reconciler) finalize(ctx context.Context, cr *modelrolloutv1alpha1.Mode
 	base := cr.DeepCopy()
 	kept := make([]string, 0, len(cr.Finalizers))
 	for _, f := range cr.Finalizers {
-		if f != modelrolloutv1alpha1.Finalizer {
+		if f != modelcanaryv1alpha1.Finalizer {
 			kept = append(kept, f)
 		}
 	}
@@ -102,7 +102,7 @@ func (r *Reconciler) finalize(ctx context.Context, cr *modelrolloutv1alpha1.Mode
 
 // abortInFlight 删掉本次发布创建、还没转正的 Pod（详细设计 4.1 的 abort / 删除流程）。
 // 只用 activeRelease 判定，不看 phase：phase 可能已经被改成 Idle，遗留的 canary 还在。
-func (r *Reconciler) abortInFlight(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) error {
+func (r *Reconciler) abortInFlight(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary) error {
 	release := cr.Status.ActiveRelease
 	if release == "" || release == cr.Status.StableRelease {
 		return nil
@@ -131,10 +131,10 @@ func (r *Reconciler) abortInFlight(ctx context.Context, cr *modelrolloutv1alpha1
 // 初始 status 只有两件事：phase 写 Idle（12.7 规定 Idle 也要写），observedGeneration 给 kubectl 看。
 // phase 仍然只走 r.transition 这一个出口——直接赋值会绕开 3.2 的唯一出口约束。
 // 不在这里写其它字段：进 Preflight 那一轮才填 activeRevision / analysisState 这些。
-func (r *Reconciler) ensureFinalizer(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) error {
+func (r *Reconciler) ensureFinalizer(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary) error {
 	if !hasFinalizer(cr) {
 		base := cr.DeepCopy()
-		cr.Finalizers = append(cr.Finalizers, modelrolloutv1alpha1.Finalizer)
+		cr.Finalizers = append(cr.Finalizers, modelcanaryv1alpha1.Finalizer)
 		if err := r.Patch(ctx, cr, client.MergeFrom(base)); err != nil {
 			return fmt.Errorf("controller: 加 finalizer: %w", err)
 		}
@@ -142,15 +142,15 @@ func (r *Reconciler) ensureFinalizer(ctx context.Context, cr *modelrolloutv1alph
 
 	if cr.Status.Phase == "" {
 		// CRD 的 schema 默认值已经填了 Idle，这里兜的是「默认值没生效」和单测直接构造的对象。
-		if _, err := r.transition(ctx, cr, modelrolloutv1alpha1.PhaseIdle, ""); err != nil {
+		if _, err := r.transition(ctx, cr, modelcanaryv1alpha1.PhaseIdle, ""); err != nil {
 			return err
 		}
-		return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.ObservedGeneration = cr.Generation
 		})
 	}
 
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		st.ObservedGeneration = cr.Generation
 	})
 }
@@ -164,10 +164,10 @@ func (r *Reconciler) ensureFinalizer(ctx context.Context, cr *modelrolloutv1alph
 //
 // 语义：Degraded 的 reason 是 RetryExhausted 时只读巡检；本轮没有新的 API 错误就把
 // retryCount 减一，减到 0 清 Degraded、恢复正常流程；期间再出错就重新记回 5。
-func (r *Reconciler) handleRetryExhausted(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) (ReconcileResult, bool) {
-	cond, ok := conditionOf(cr, modelrolloutv1alpha1.ConditionDegraded)
-	if !ok || cond.Status != modelrolloutv1alpha1.ConditionTrue ||
-		cond.Reason != modelrolloutv1alpha1.ReasonRetryExhausted {
+func (r *Reconciler) handleRetryExhausted(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary) (ReconcileResult, bool) {
+	cond, ok := conditionOf(cr, modelcanaryv1alpha1.ConditionDegraded)
+	if !ok || cond.Status != modelcanaryv1alpha1.ConditionTrue ||
+		cond.Reason != modelcanaryv1alpha1.ReasonRetryExhausted {
 		return ReconcileResult{}, false
 	}
 
@@ -183,15 +183,15 @@ func (r *Reconciler) handleRetryExhausted(ctx context.Context, cr *modelrolloutv
 		next--
 	}
 
-	err := r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	err := r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		st.RetryCount = next
 		mt := metav1.NewTime(now)
 		st.LastReconcileAt = &mt
 		st.ObservedGeneration = cr.Generation
 		if next == 0 && inspectErr == nil {
 			// 减到 0：清 Degraded，恢复副作用（8.1）。
-			upsertCondition(st, modelrolloutv1alpha1.ConditionDegraded,
-				modelrolloutv1alpha1.ConditionFalse, "", "重试计数已清零，恢复副作用", cr.Generation, now)
+			upsertCondition(st, modelcanaryv1alpha1.ConditionDegraded,
+				modelcanaryv1alpha1.ConditionFalse, "", "重试计数已清零，恢复副作用", cr.Generation, now)
 		}
 	})
 	if err != nil {
@@ -203,14 +203,14 @@ func (r *Reconciler) handleRetryExhausted(ctx context.Context, cr *modelrolloutv
 }
 
 // readOnlyInspect 是耗尽期的只读巡检：只读集群，不动任何工作负载。
-func (r *Reconciler) readOnlyInspect(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) error {
+func (r *Reconciler) readOnlyInspect(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary) error {
 	if _, err := r.capacityNodes(ctx); err != nil {
 		return err
 	}
 	pods := &corev1.PodList{}
 	if err := r.List(ctx, pods,
 		client.InNamespace(cr.Namespace),
-		client.MatchingLabels{modelrolloutv1alpha1.LabelName: cr.Name}); err != nil {
+		client.MatchingLabels{modelcanaryv1alpha1.LabelName: cr.Name}); err != nil {
 		return err
 	}
 	return nil
@@ -225,7 +225,7 @@ func (r *Reconciler) readOnlyInspect(ctx context.Context, cr *modelrolloutv1alph
 //     只保证对象继续被巡检——绝不返回 error，否则 controller-runtime 的退避停不下来。
 func (r *Reconciler) classifyError(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	err error,
 	result ReconcileResult,
 ) ReconcileResult {
@@ -241,10 +241,10 @@ func (r *Reconciler) classifyError(
 
 	case isClientError(err):
 		// 4xx 非 409：重试一万次也一样，只会刷日志（8.1）。
-		_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		_ = r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.RetryCount = 0
-			upsertCondition(st, modelrolloutv1alpha1.ConditionDegraded,
-				modelrolloutv1alpha1.ConditionTrue, modelrolloutv1alpha1.ReasonApiError,
+			upsertCondition(st, modelcanaryv1alpha1.ConditionDegraded,
+				modelcanaryv1alpha1.ConditionTrue, modelcanaryv1alpha1.ReasonApiError,
 				err.Error(), cr.Generation, now)
 		})
 		return ReconcileResult{Requeue: true, AfterSeconds: apiErrorIntervalSeconds}
@@ -262,7 +262,7 @@ func (r *Reconciler) classifyError(
 // countRetry 给可重试错误计数并按 8.1/8.2 决定退避。
 func (r *Reconciler) countRetry(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	now time.Time,
 	result ReconcileResult,
 ) ReconcileResult {
@@ -270,16 +270,16 @@ func (r *Reconciler) countRetry(
 
 	if next >= retryExhaustedThreshold {
 		// 第 5 次（含）写 Degraded=RetryExhausted，之后只跑只读巡检。
-		_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+		_ = r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 			st.RetryCount = retryExhaustedThreshold
-			upsertCondition(st, modelrolloutv1alpha1.ConditionDegraded,
-				modelrolloutv1alpha1.ConditionTrue, modelrolloutv1alpha1.ReasonRetryExhausted,
+			upsertCondition(st, modelcanaryv1alpha1.ConditionDegraded,
+				modelcanaryv1alpha1.ConditionTrue, modelcanaryv1alpha1.ReasonRetryExhausted,
 				"可重试错误连续 5 次，停止副作用，只做只读巡检", cr.Generation, now)
 		})
 		return ReconcileResult{Requeue: true, AfterSeconds: steadyIntervalSeconds}
 	}
 
-	_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	_ = r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		st.RetryCount = next
 	})
 	return ReconcileResult{
@@ -354,10 +354,10 @@ func isClientError(err error) bool {
 // 用在「读不到本轮结束时的 status」这个分支上：基准宁可不刷，也不能按入口视图刷错。
 func (r *Reconciler) patchLastReconcileAt(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	now time.Time,
 ) error {
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		mt := metav1.NewTime(now)
 		st.LastReconcileAt = &mt
 		st.ObservedGeneration = cr.Generation
@@ -373,10 +373,10 @@ func (r *Reconciler) patchLastReconcileAt(
 // 就会跳过本该重试的动作，症状是「超时提前触发」且现场查不到痕迹。
 func (r *Reconciler) applyExemption(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	now time.Time,
 ) error {
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		mt := metav1.NewTime(now)
 		st.LastProgressAt = &mt
 		st.ReconcileSkips++
@@ -392,10 +392,10 @@ func (r *Reconciler) applyExemption(
 // 进展是尽力记录，记不上最多让下一轮多判一次超时，不该中断本轮已完成的动作。
 func (r *Reconciler) markProgress(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	now time.Time,
 ) {
-	_ = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	_ = r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		mt := metav1.NewTime(now)
 		st.LastProgressAt = &mt
 		// 真进展把排队豁免次数清零（3.3：任何一次真进展都清）。
@@ -413,7 +413,7 @@ func (r *Reconciler) markProgress(
 // 开头就写的话 now 减它恒为 0，豁免永远触发不了（3.3）。
 func (r *Reconciler) touchLastReconcile(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	result ReconcileResult,
 ) error {
 	now := r.now()
@@ -432,7 +432,7 @@ func (r *Reconciler) touchLastReconcile(
 	// 且没有任何错误日志）。读不到就当「本轮不刷」。
 	fresh, err := r.Status.Get(ctx, client.ObjectKeyFromObject(cr))
 	if err != nil {
-		r.logError(ctx, cr, err, "重读 ModelRollout 失败，本轮跳过基准刷新")
+		r.logError(ctx, cr, err, "重读 ModelCanary 失败，本轮跳过基准刷新")
 		return r.patchLastReconcileAt(ctx, cr, now)
 	}
 	plan := r.baselinePlanFor(cr, fresh)
@@ -449,7 +449,7 @@ func (r *Reconciler) touchLastReconcile(
 		}
 	}
 
-	err = r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	err = r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		mt := metav1.NewTime(now)
 		st.LastReconcileAt = &mt
 		st.ObservedGeneration = cr.Generation
@@ -470,7 +470,7 @@ func (r *Reconciler) touchLastReconcile(
 			st.ObservedReplicas = cr.Spec.Replicas
 		}
 		if plan.retry {
-			st.ObservedRetry = cr.Annotations[modelrolloutv1alpha1.AnnotationRetry]
+			st.ObservedRetry = cr.Annotations[modelcanaryv1alpha1.AnnotationRetry]
 		}
 	})
 	if err != nil {
@@ -507,7 +507,7 @@ type baselinePlan struct {
 //   - reject 只刷 observedSpecHash 和 observedRetry（由「进行中不刷 replicas」覆盖）；
 //   - RolledBack 那一轮按指纹是否等于 stable 决定刷不刷（由 runRolledBack 直接写）。
 func (r *Reconciler) baselinePlanFor(
-	entered, current *modelrolloutv1alpha1.ModelRollout,
+	entered, current *modelcanaryv1alpha1.ModelCanary,
 ) baselinePlan {
 	oldPhase := entered.Status.Phase
 	newPhase := current.Status.Phase
@@ -517,27 +517,27 @@ func (r *Reconciler) baselinePlanFor(
 		// 回滚两阶段不刷新任何基准：回滚期间不消费 spec，也不吞 retry（12.7）。
 		return baselinePlan{}
 
-	case oldPhase == modelrolloutv1alpha1.PhaseFailed && newPhase == modelrolloutv1alpha1.PhaseIdle:
+	case oldPhase == modelcanaryv1alpha1.PhaseFailed && newPhase == modelcanaryv1alpha1.PhaseIdle:
 		// Failed 转 Idle 那一轮不刷新。清 activeRevision 只是解除锁定，新意图还在（4.1 末段）。
 		return baselinePlan{}
 
-	case newPhase == modelrolloutv1alpha1.PhaseIdle && oldPhase != modelrolloutv1alpha1.PhaseIdle &&
+	case newPhase == modelcanaryv1alpha1.PhaseIdle && oldPhase != modelcanaryv1alpha1.PhaseIdle &&
 		!oldPhase.IsTerminal():
 		// abort / ScaleIn 中断退回：三个基准一个都不刷，否则下一轮会落进稳态，
 		// 新版本永远发不出去（4.1 末段）。
 		return baselinePlan{}
 
-	case oldPhase == modelrolloutv1alpha1.PhasePromoted && newPhase == modelrolloutv1alpha1.PhaseIdle:
+	case oldPhase == modelcanaryv1alpha1.PhasePromoted && newPhase == modelcanaryv1alpha1.PhaseIdle:
 		// Promoted 记的是本次发布那个版本的指纹，不是当时 spec 的指纹（4.1 末段）。
 		// 阶段自己已经写好 observedSpecHash，这里只刷 replicas / retry。
 		return baselinePlan{replicas: true, retry: true}
 
-	case newPhase == modelrolloutv1alpha1.PhasePromoted:
+	case newPhase == modelcanaryv1alpha1.PhasePromoted:
 		// 刚进 Promoted 的那一轮（可能是 Warming → Promoted，也可能是 Analysis → Promoted）：
 		// promote 自己写了发布版本的指纹，这里别再拿当前 spec 的指纹盖掉。
 		return baselinePlan{retry: true}
 
-	case newPhase == modelrolloutv1alpha1.PhaseRolledBack && oldPhase != modelrolloutv1alpha1.PhaseRolledBack:
+	case newPhase == modelcanaryv1alpha1.PhaseRolledBack && oldPhase != modelcanaryv1alpha1.PhaseRolledBack:
 		// 刚进 RolledBack 的那一轮（Rebuilding → RolledBack）：同 Failed，
 		// observedSpecHash 回退到本次发布版本的指纹（12.7）。
 		return baselinePlan{
@@ -546,11 +546,11 @@ func (r *Reconciler) baselinePlanFor(
 			rollbackHash: r.releaseFingerprint(entered),
 		}
 
-	case oldPhase == modelrolloutv1alpha1.PhaseRolledBack && newPhase == modelrolloutv1alpha1.PhaseIdle:
+	case oldPhase == modelcanaryv1alpha1.PhaseRolledBack && newPhase == modelcanaryv1alpha1.PhaseIdle:
 		// RolledBack 那一轮由 runRolledBack 按「指纹是否等于 stable」写好了，这里不动 hash。
 		return baselinePlan{replicas: true, retry: true}
 
-	case newPhase == modelrolloutv1alpha1.PhaseFailed && oldPhase != modelrolloutv1alpha1.PhaseFailed:
+	case newPhase == modelcanaryv1alpha1.PhaseFailed && oldPhase != modelcanaryv1alpha1.PhaseFailed:
 		// 进 Failed：observedSpecHash 回退到本次发布版本的指纹（12.7），repicas/retry 照常刷。
 		return baselinePlan{
 			replicas:     true,
@@ -559,20 +559,20 @@ func (r *Reconciler) baselinePlanFor(
 		}
 
 	case isInFlightPhase(oldPhase) && newPhase == oldPhase &&
-		entered.Spec.ConflictPolicy != modelrolloutv1alpha1.ConflictPolicyReject &&
+		entered.Spec.ConflictPolicy != modelcanaryv1alpha1.ConflictPolicyReject &&
 		r.specChangedSinceObserved(entered) &&
-		current.Status.PhaseReason == modelrolloutv1alpha1.ReasonSpecConflict:
+		current.Status.PhaseReason == modelcanaryv1alpha1.ReasonSpecConflict:
 		// abort 进行中：canary 还在 terminating，本轮没回到 Idle（4.1 第 560 行要求等它消失）。
 		// 这一轮一个基准都不刷——刷了下一轮 Route 会判「指纹没变」落进稳态，新 spec 发不出去。
 		// 判据用 phaseReason=SpecConflict + phase 没变：reject 也是这个 phaseReason，但它必须
 		// 刷 hash 与 retry，所以在上面用 conflictPolicy 排除掉。
 		return baselinePlan{}
 
-	case newPhase == modelrolloutv1alpha1.PhasePreflight:
+	case newPhase == modelcanaryv1alpha1.PhasePreflight:
 		// 进 Preflight 那一轮：observedReplicas 就是发布期快照（4.1）。
 		return baselinePlan{hash: true, replicas: true, retry: true}
 
-	case newPhase != modelrolloutv1alpha1.PhaseIdle:
+	case newPhase != modelcanaryv1alpha1.PhaseIdle:
 		// 其余进行中的阶段：刷 hash / retry，不刷 replicas（改名后的 reject 也落这里）。
 		return baselinePlan{hash: true, retry: true}
 
@@ -584,7 +584,7 @@ func (r *Reconciler) baselinePlanFor(
 
 // releaseFingerprint 算「本次发布版本」的指纹（activeRevision + activeTemplate）。
 // 进 Failed 时用它回退 observedSpecHash（12.7），这样回退之后 spec 的新意图还能被下一轮判出来。
-func (r *Reconciler) releaseFingerprint(cr *modelrolloutv1alpha1.ModelRollout) string {
+func (r *Reconciler) releaseFingerprint(cr *modelcanaryv1alpha1.ModelCanary) string {
 	if cr.Status.ActiveRevision == "" {
 		return ""
 	}
@@ -596,13 +596,13 @@ func (r *Reconciler) releaseFingerprint(cr *modelrolloutv1alpha1.ModelRollout) s
 }
 
 // suppressedByDegraded 判断本轮是否处在 8.1 的故障期（ApiError / RetryExhausted）。
-func suppressedByDegraded(cr *modelrolloutv1alpha1.ModelRollout) bool {
-	cond, ok := conditionOf(cr, modelrolloutv1alpha1.ConditionDegraded)
-	if !ok || cond.Status != modelrolloutv1alpha1.ConditionTrue {
+func suppressedByDegraded(cr *modelcanaryv1alpha1.ModelCanary) bool {
+	cond, ok := conditionOf(cr, modelcanaryv1alpha1.ConditionDegraded)
+	if !ok || cond.Status != modelcanaryv1alpha1.ConditionTrue {
 		return false
 	}
-	return cond.Reason == modelrolloutv1alpha1.ReasonApiError ||
-		cond.Reason == modelrolloutv1alpha1.ReasonRetryExhausted
+	return cond.Reason == modelcanaryv1alpha1.ReasonApiError ||
+		cond.Reason == modelcanaryv1alpha1.ReasonRetryExhausted
 }
 
 // ---- status / condition 工具 ----
@@ -613,11 +613,11 @@ func suppressedByDegraded(cr *modelrolloutv1alpha1.ModelRollout) bool {
 // mutate 必须是「设置字段」而不是「累加」：StatusStore 内部遇到 409 会基于最新对象重放它。
 func (r *Reconciler) patchStatus(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	mutate func(*modelrolloutv1alpha1.ModelRolloutStatus),
+	cr *modelcanaryv1alpha1.ModelCanary,
+	mutate func(*modelcanaryv1alpha1.ModelCanaryStatus),
 ) error {
 	if cr == nil {
-		return errors.New("controller: patchStatus 收到 nil ModelRollout")
+		return errors.New("controller: patchStatus 收到 nil ModelCanary")
 	}
 	if err := r.Status.Patch(ctx, client.ObjectKeyFromObject(cr), mutate); err != nil {
 		return err
@@ -628,21 +628,21 @@ func (r *Reconciler) patchStatus(
 
 // conditionOf 按类型取一条 condition。
 func conditionOf(
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	condType string,
-) (modelrolloutv1alpha1.Condition, bool) {
+) (modelcanaryv1alpha1.Condition, bool) {
 	for i := range cr.Status.Conditions {
 		if cr.Status.Conditions[i].Type == condType {
 			return cr.Status.Conditions[i], true
 		}
 	}
-	return modelrolloutv1alpha1.Condition{}, false
+	return modelcanaryv1alpha1.Condition{}, false
 }
 
 // upsertCondition 写一条 condition：结论没变时不刷新 LastTransitionTime
 // （它的含义是「上次状态迁移」，不是「上次复核」，详细设计 12.4）。
 func upsertCondition(
-	st *modelrolloutv1alpha1.ModelRolloutStatus,
+	st *modelcanaryv1alpha1.ModelCanaryStatus,
 	condType, status, reason, message string,
 	generation int64,
 	now time.Time,
@@ -663,7 +663,7 @@ func upsertCondition(
 		return
 	}
 	mt := metav1.NewTime(now)
-	st.Conditions = append(st.Conditions, modelrolloutv1alpha1.Condition{
+	st.Conditions = append(st.Conditions, modelcanaryv1alpha1.Condition{
 		Type:               condType,
 		Status:             status,
 		Reason:             reason,
@@ -676,12 +676,12 @@ func upsertCondition(
 // setCondition 写一条 condition 到 status。
 func (r *Reconciler) setCondition(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	condType, status, reason, message string,
 ) error {
 	now := r.now()
 	gen := cr.Generation
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		upsertCondition(st, condType, status, reason, message, gen, now)
 	})
 }
@@ -689,11 +689,11 @@ func (r *Reconciler) setCondition(
 // setDegraded 把 Degraded 置 True（reason 取 12.4 的闭集）。
 func (r *Reconciler) setDegraded(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	reason, message string,
 ) error {
-	return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionDegraded,
-		modelrolloutv1alpha1.ConditionTrue, reason, message)
+	return r.setCondition(ctx, cr, modelcanaryv1alpha1.ConditionDegraded,
+		modelcanaryv1alpha1.ConditionTrue, reason, message)
 }
 
 // clearDegradedUnless 按 12.4 复核 Degraded：原来那几条原因都不成立了才置回 False。
@@ -701,65 +701,65 @@ func (r *Reconciler) setDegraded(
 // keepReason 非空时表示这一类问题还在，保持 True 不跟着复位（否则下一轮又置 True，Event 反复刷）。
 func (r *Reconciler) clearDegradedUnless(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	keepReason string,
 ) error {
-	cond, ok := conditionOf(cr, modelrolloutv1alpha1.ConditionDegraded)
+	cond, ok := conditionOf(cr, modelcanaryv1alpha1.ConditionDegraded)
 	if !ok {
 		return nil
 	}
-	if cond.Status != modelrolloutv1alpha1.ConditionTrue {
+	if cond.Status != modelcanaryv1alpha1.ConditionTrue {
 		return nil
 	}
-	if cond.Reason == modelrolloutv1alpha1.ReasonApiError ||
-		cond.Reason == modelrolloutv1alpha1.ReasonRetryExhausted {
+	if cond.Reason == modelcanaryv1alpha1.ReasonApiError ||
+		cond.Reason == modelcanaryv1alpha1.ReasonRetryExhausted {
 		// 这两条由 8.1 自己复位，阶段复核不该碰。
 		return nil
 	}
 	if keepReason != "" && cond.Reason == keepReason {
 		return nil
 	}
-	return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionDegraded,
-		modelrolloutv1alpha1.ConditionFalse, "", "相关原因已消失")
+	return r.setCondition(ctx, cr, modelcanaryv1alpha1.ConditionDegraded,
+		modelcanaryv1alpha1.ConditionFalse, "", "相关原因已消失")
 }
 
 // setCapacityCondition 按容量结论双向刷新 CapacityAvailable（12.4：不是只置 False）。
 func (r *Reconciler) setCapacityCondition(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	sufficient bool,
 	reason, message string,
 ) error {
 	if sufficient {
-		return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionCapacityAvailable,
-			modelrolloutv1alpha1.ConditionTrue, "", "")
+		return r.setCondition(ctx, cr, modelcanaryv1alpha1.ConditionCapacityAvailable,
+			modelcanaryv1alpha1.ConditionTrue, "", "")
 	}
 	// 9.1：只在「从可用变为不可用、或原因变了」时计一次。
 	// 稳态巡检每 30 秒复核一次容量，无条件计数会让计数器涨成时间的函数，
 	// 而不是「被拒了几次」。
 	if reason != "" {
-		prev, ok := conditionOf(cr, modelrolloutv1alpha1.ConditionCapacityAvailable)
-		if !ok || prev.Status != modelrolloutv1alpha1.ConditionFalse || prev.Reason != reason {
+		prev, ok := conditionOf(cr, modelcanaryv1alpha1.ConditionCapacityAvailable)
+		if !ok || prev.Status != modelcanaryv1alpha1.ConditionFalse || prev.Reason != reason {
 			r.observeCapacityRejected(reason)
 		}
 	}
-	return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionCapacityAvailable,
-		modelrolloutv1alpha1.ConditionFalse, reason, message)
+	return r.setCondition(ctx, cr, modelcanaryv1alpha1.ConditionCapacityAvailable,
+		modelcanaryv1alpha1.ConditionFalse, reason, message)
 }
 
 // refreshServiceReady 按「selector 指向的 release 有没有 gate 为 True 的 Pod」双向刷新
 // ServiceReady（12.4：首部署不经过 TrafficShift，按 TrafficShift 判永远写不出 True）。
-func (r *Reconciler) refreshServiceReady(ctx context.Context, cr *modelrolloutv1alpha1.ModelRollout) error {
+func (r *Reconciler) refreshServiceReady(ctx context.Context, cr *modelcanaryv1alpha1.ModelCanary) error {
 	release := r.selectorRelease(cr)
 	if release == "" {
 		return nil
 	}
 	if n := readyCount(r.podsOfRelease(ctx, cr, release)); n > 0 {
-		return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionServiceReady,
-			modelrolloutv1alpha1.ConditionTrue, "", "")
+		return r.setCondition(ctx, cr, modelcanaryv1alpha1.ConditionServiceReady,
+			modelcanaryv1alpha1.ConditionTrue, "", "")
 	}
-	return r.setCondition(ctx, cr, modelrolloutv1alpha1.ConditionServiceReady,
-		modelrolloutv1alpha1.ConditionFalse, modelrolloutv1alpha1.ReasonNoAvailableReplica,
+	return r.setCondition(ctx, cr, modelcanaryv1alpha1.ConditionServiceReady,
+		modelcanaryv1alpha1.ConditionFalse, modelcanaryv1alpha1.ReasonNoAvailableReplica,
 		"selector 指向的 release 没有 gate 为 True 的 Pod")
 }
 
@@ -773,19 +773,19 @@ func (r *Reconciler) refreshServiceReady(ctx context.Context, cr *modelrolloutv1
 func revisionFromTemplate(
 	revision string,
 	tmpl *corev1.PodTemplateSpec,
-) (modelrolloutv1alpha1.ModelRevision, error) {
+) (modelcanaryv1alpha1.ModelRevision, error) {
 	if tmpl == nil {
-		return modelrolloutv1alpha1.ModelRevision{}, errors.New("controller: 模板为空")
+		return modelcanaryv1alpha1.ModelRevision{}, errors.New("controller: 模板为空")
 	}
 	templateHash, err := pod.TemplateContentHash(tmpl)
 	if err != nil {
-		return modelrolloutv1alpha1.ModelRevision{}, fmt.Errorf("controller: 算模板内容哈希: %w", err)
+		return modelcanaryv1alpha1.ModelRevision{}, fmt.Errorf("controller: 算模板内容哈希: %w", err)
 	}
-	release := tmpl.Labels[modelrolloutv1alpha1.LabelRelease]
+	release := tmpl.Labels[modelcanaryv1alpha1.LabelRelease]
 	if release == "" {
 		release = pod.Release(revision, templateHash)
 	}
-	return modelrolloutv1alpha1.ModelRevision{
+	return modelcanaryv1alpha1.ModelRevision{
 		Digest:       revision,
 		ShortHash:    pod.RevisionShortHash(revision),
 		Release:      release,
@@ -796,8 +796,8 @@ func revisionFromTemplate(
 // activeRevisionOf 取「本次发布」的版本与模板。
 // status 还没写时退到 spec（防御 status 被外部 PATCH 覆盖，详细设计 3.3 末段）。
 func (r *Reconciler) activeRevisionOf(
-	cr *modelrolloutv1alpha1.ModelRollout,
-) (modelrolloutv1alpha1.ModelRevision, *corev1.PodTemplateSpec, error) {
+	cr *modelcanaryv1alpha1.ModelCanary,
+) (modelcanaryv1alpha1.ModelRevision, *corev1.PodTemplateSpec, error) {
 	revision := cr.Status.ActiveRevision
 	raw := cr.Status.ActiveTemplate
 	if revision == "" {
@@ -806,9 +806,9 @@ func (r *Reconciler) activeRevisionOf(
 	if raw == nil || len(raw.Raw) == 0 {
 		raw = &cr.Spec.Template
 	}
-	tmpl, err := modelrolloutv1alpha1.PodTemplateSpecOf(raw)
+	tmpl, err := modelcanaryv1alpha1.PodTemplateSpecOf(raw)
 	if err != nil || tmpl == nil {
-		return modelrolloutv1alpha1.ModelRevision{}, nil, fmt.Errorf(
+		return modelcanaryv1alpha1.ModelRevision{}, nil, fmt.Errorf(
 			"controller: 读 activeTemplate: %w", err)
 	}
 	rev, err := revisionFromTemplate(revision, tmpl)
@@ -820,31 +820,31 @@ func (r *Reconciler) activeRevisionOf(
 // 12.3 要求重建前把 stableTemplateHash 比一次：对不上说明 status 被改坏，
 // 按这个模板重建会让 Pod 标签和 selector 对不上，只能置 Failed。
 func (r *Reconciler) stableRevisionOf(
-	cr *modelrolloutv1alpha1.ModelRollout,
-) (modelrolloutv1alpha1.ModelRevision, *corev1.PodTemplateSpec, error) {
+	cr *modelcanaryv1alpha1.ModelCanary,
+) (modelcanaryv1alpha1.ModelRevision, *corev1.PodTemplateSpec, error) {
 	if cr.Status.StableRevision == "" || cr.Status.StableTemplate == nil {
-		return modelrolloutv1alpha1.ModelRevision{}, nil,
+		return modelcanaryv1alpha1.ModelRevision{}, nil,
 			errors.New("controller: status 里没有 stableTemplate，不能重建（详细设计 3.3 末段）")
 	}
-	tmpl, err := modelrolloutv1alpha1.PodTemplateSpecOf(cr.Status.StableTemplate)
+	tmpl, err := modelcanaryv1alpha1.PodTemplateSpecOf(cr.Status.StableTemplate)
 	if err != nil || tmpl == nil {
-		return modelrolloutv1alpha1.ModelRevision{}, nil,
+		return modelcanaryv1alpha1.ModelRevision{}, nil,
 			fmt.Errorf("controller: 读 stableTemplate: %w", err)
 	}
 	templateHash, err := pod.TemplateContentHash(tmpl)
 	if err != nil {
-		return modelrolloutv1alpha1.ModelRevision{}, nil,
+		return modelcanaryv1alpha1.ModelRevision{}, nil,
 			fmt.Errorf("controller: 算 stableTemplate 哈希: %w", err)
 	}
 	if cr.Status.StableTemplateHash != "" && templateHash != cr.Status.StableTemplateHash {
-		return modelrolloutv1alpha1.ModelRevision{}, nil, errStableTemplateHashMismatch
+		return modelcanaryv1alpha1.ModelRevision{}, nil, errStableTemplateHashMismatch
 	}
 	release := cr.Status.StableRelease
 	if release == "" {
 		// stableRelease 为空时按 stableRevision 重算一次（3.3 末段）。
 		release = pod.Release(cr.Status.StableRevision, templateHash)
 	}
-	return modelrolloutv1alpha1.ModelRevision{
+	return modelcanaryv1alpha1.ModelRevision{
 		Digest:       cr.Status.StableRevision,
 		ShortHash:    pod.RevisionShortHash(cr.Status.StableRevision),
 		Release:      release,
@@ -871,7 +871,7 @@ func newRolloutID(now time.Time, reader io.Reader) string {
 
 // podsFor 按 CR 复制一份 pod.Manager。
 // Manager 是共享实例，Name / Namespace / MemoryBytes 每个 CR 都不同，不能直接改共享字段。
-func (r *Reconciler) podsFor(cr *modelrolloutv1alpha1.ModelRollout) *pod.Manager {
+func (r *Reconciler) podsFor(cr *modelcanaryv1alpha1.ModelCanary) *pod.Manager {
 	base := r.Pods
 	if base == nil {
 		base = &pod.Manager{Client: r.Client}
@@ -900,7 +900,7 @@ func (r *Reconciler) podsFor(cr *modelrolloutv1alpha1.ModelRollout) *pod.Manager
 //     取第一个非空值，map 迭代顺序是随机的，多副本 / 多 release 并存时
 //     预热可能打到别的版本的模型名上；
 //  3. 本次 release 还没有记录（首部署第一轮）才退到任意一条。
-func probeModelID(cr *modelrolloutv1alpha1.ModelRollout) string {
+func probeModelID(cr *modelcanaryv1alpha1.ModelCanary) string {
 	if model := strings.TrimSpace(cr.Spec.Runtime.Model); model != "" {
 		return model
 	}
@@ -925,7 +925,7 @@ func probeModelID(cr *modelrolloutv1alpha1.ModelRollout) string {
 // podsOfRelease 列某个 release 的 Pod（含 terminating 的，5.1 要求它们继续占显存）。
 func (r *Reconciler) podsOfRelease(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 ) []*corev1.Pod {
 	out := make([]*corev1.Pod, 0, 4)
@@ -939,7 +939,7 @@ func (r *Reconciler) podsOfRelease(
 	}
 	for i := range pods.Items {
 		p := &pods.Items[i]
-		if p.Labels[modelrolloutv1alpha1.LabelRelease] == release {
+		if p.Labels[modelcanaryv1alpha1.LabelRelease] == release {
 			out = append(out, p)
 		}
 	}
@@ -949,7 +949,7 @@ func (r *Reconciler) podsOfRelease(
 // livePodsOfRelease 只要没在删除中的 Pod（探测、预热、就绪统计用）。
 func (r *Reconciler) livePodsOfRelease(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 ) []*corev1.Pod {
 	all := r.podsOfRelease(ctx, cr, release)
@@ -967,7 +967,7 @@ func (r *Reconciler) livePodsOfRelease(
 // 所以待创建数不能把它们算成「已经有了」以外的第二种口径，否则会重复扣一遍）。
 func (r *Reconciler) existingCount(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	release string,
 ) int32 {
 	return int32(len(r.podsOfRelease(ctx, cr, release)))
@@ -979,8 +979,8 @@ func (r *Reconciler) existingCount(
 // 幂等调用时什么都没建，不算进展。
 func (r *Reconciler) ensureReplicas(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
-	rev modelrolloutv1alpha1.ModelRevision,
+	cr *modelcanaryv1alpha1.ModelCanary,
+	rev modelcanaryv1alpha1.ModelRevision,
 	tmpl corev1.PodTemplateSpec,
 	want int32,
 	placements []capacity.Placement,
@@ -997,8 +997,8 @@ func (r *Reconciler) ensureReplicas(
 
 // replicasOf 取本轮该用的副本数：进行中的阶段用进 Preflight 时的快照，
 // Idle 和终态用 spec 当前值（详细设计 4.1）。
-func replicasOf(cr *modelrolloutv1alpha1.ModelRollout) int32 {
-	if cr.Status.Phase == modelrolloutv1alpha1.PhaseIdle || cr.Status.Phase.IsTerminal() {
+func replicasOf(cr *modelcanaryv1alpha1.ModelCanary) int32 {
+	if cr.Status.Phase == modelcanaryv1alpha1.PhaseIdle || cr.Status.Phase.IsTerminal() {
 		return cr.Spec.Replicas
 	}
 	if cr.Status.ObservedReplicas > 0 {
@@ -1009,8 +1009,8 @@ func replicasOf(cr *modelrolloutv1alpha1.ModelRollout) int32 {
 
 // selectorRelease 取「Service selector 当前指向的 release」：
 // 优先 status.serviceSelector（控制器自己写的基准），没有就用 activeRelease，再没有用 stableRelease。
-func (r *Reconciler) selectorRelease(cr *modelrolloutv1alpha1.ModelRollout) string {
-	if rel := cr.Status.ServiceSelector[modelrolloutv1alpha1.LabelRelease]; rel != "" {
+func (r *Reconciler) selectorRelease(cr *modelcanaryv1alpha1.ModelCanary) string {
+	if rel := cr.Status.ServiceSelector[modelcanaryv1alpha1.LabelRelease]; rel != "" {
 		return rel
 	}
 	if cr.Status.ActiveRelease != "" && cr.Status.ActiveRelease != cr.Status.StableRelease {
@@ -1035,7 +1035,7 @@ type planRequest struct {
 // 占用清单一律包含 terminating 的 Pod（它们的显存还没释放）。
 func (r *Reconciler) planCapacity(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 	req planRequest,
 ) (capacity.Plan, []capacity.NodeCandidate, error) {
 	nodes, err := r.capacityNodes(ctx)
@@ -1082,7 +1082,7 @@ func anyNodeUsable(nodes []capacity.NodeCandidate) bool {
 // 重算不出来（注解丢失）就删掉 Pod，按当前 stable 版本重建。
 func (r *Reconciler) repairPodLabels(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) error {
 	pm := r.podsFor(cr)
 	pods, err := r.listPods(ctx, cr)
@@ -1097,8 +1097,8 @@ func (r *Reconciler) repairPodLabels(
 			continue
 		}
 
-		digest := p.Annotations[modelrolloutv1alpha1.AnnotationRevisionFull]
-		templateHash := p.Annotations[modelrolloutv1alpha1.AnnotationTemplateHash]
+		digest := p.Annotations[modelcanaryv1alpha1.AnnotationRevisionFull]
+		templateHash := p.Annotations[modelcanaryv1alpha1.AnnotationTemplateHash]
 		if digest == "" || templateHash == "" {
 			// 重算不出来：删掉，交给重建路径按当前 stable 版本拉起（D74）。
 			if err := r.Delete(ctx, p); err != nil && !apierrors.IsNotFound(err) {
@@ -1107,7 +1107,7 @@ func (r *Reconciler) repairPodLabels(
 			continue
 		}
 
-		want := modelrolloutv1alpha1.ModelRevision{
+		want := modelcanaryv1alpha1.ModelRevision{
 			Digest:       digest,
 			ShortHash:    pod.RevisionShortHash(digest),
 			Release:      pod.Release(digest, templateHash),
@@ -1127,11 +1127,11 @@ func (r *Reconciler) repairPodLabels(
 func podLabelsMatch(
 	p *corev1.Pod,
 	crName string,
-	want modelrolloutv1alpha1.ModelRevision,
+	want modelcanaryv1alpha1.ModelRevision,
 ) bool {
-	return p.Labels[modelrolloutv1alpha1.LabelName] == crName &&
-		p.Labels[modelrolloutv1alpha1.LabelRevision] == want.ShortHash &&
-		p.Labels[modelrolloutv1alpha1.LabelRelease] == want.Release
+	return p.Labels[modelcanaryv1alpha1.LabelName] == crName &&
+		p.Labels[modelcanaryv1alpha1.LabelRevision] == want.ShortHash &&
+		p.Labels[modelcanaryv1alpha1.LabelRelease] == want.Release
 }
 
 // cleanupStateMaps 每轮末尾清一次 status 里的三个 Map（12.2、5.2 末段）。
@@ -1140,7 +1140,7 @@ func podLabelsMatch(
 // 该位置不再属于期望 release 才删，重建进行中（已删未建）不清。
 func (r *Reconciler) cleanupStateMaps(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) error {
 	pods, err := r.listPods(ctx, cr)
 	if err != nil {
@@ -1155,12 +1155,12 @@ func (r *Reconciler) cleanupStateMaps(
 		if slot, ok := pod.SlotOf(p); ok {
 			slots[slot.String()] = struct{}{}
 		}
-		if rel := p.Labels[modelrolloutv1alpha1.LabelRelease]; rel != "" {
+		if rel := p.Labels[modelcanaryv1alpha1.LabelRelease]; rel != "" {
 			releases[rel] = struct{}{}
 		}
 	}
 
-	return r.patchStatus(ctx, cr, func(st *modelrolloutv1alpha1.ModelRolloutStatus) {
+	return r.patchStatus(ctx, cr, func(st *modelcanaryv1alpha1.ModelCanaryStatus) {
 		for key := range st.ProbeState {
 			if _, ok := slots[key]; !ok {
 				delete(st.ProbeState, key)
@@ -1215,7 +1215,7 @@ func (r *Reconciler) now() time.Time {
 }
 
 // keyOf 是 client.ObjectKeyFromObject 的短别名。
-func keyOf(cr *modelrolloutv1alpha1.ModelRollout) types.NamespacedName {
+func keyOf(cr *modelcanaryv1alpha1.ModelCanary) types.NamespacedName {
 	return client.ObjectKeyFromObject(cr)
 }
 
@@ -1240,7 +1240,7 @@ func timePtrFrom(t time.Time) *metav1.Time {
 // 「某条回滚路径等不够传播延迟就断言」这种很难发现的 bug。
 func (r *Reconciler) awaitPropagation(
 	ctx context.Context,
-	cr *modelrolloutv1alpha1.ModelRollout,
+	cr *modelcanaryv1alpha1.ModelCanary,
 ) (ReconcileResult, bool, error) {
 	delay := time.Duration(cr.Spec.TrafficShiftDelaySeconds) * time.Second
 	err := r.trafficFor(cr).WaitPropagation(ctx, cr, delay)

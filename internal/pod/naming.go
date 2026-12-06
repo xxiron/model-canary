@@ -25,7 +25,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // PodName 是 {CR 名}-{release 短哈希}-{序号}（详细设计 2.4）。
@@ -34,7 +34,7 @@ func PodName(crName string, release string, index int32) string {
 	return fmt.Sprintf("%s-%s-%d", crName, release, index)
 }
 
-// RevisionShortHash 取 revision 完整 digest 的前 12 位，只写 model-rollout/revision 标签。
+// RevisionShortHash 取 revision 完整 digest 的前 12 位，只写 model-canary/revision 标签。
 // 短哈希会碰撞（详细设计 2.3），判断「是不是同一个 revision」要比 revision-full 注解。
 func RevisionShortHash(digest string) string {
 	sum := sha256.Sum256([]byte(digest))

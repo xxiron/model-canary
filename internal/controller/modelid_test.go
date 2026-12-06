@@ -23,7 +23,7 @@ package controller
 import (
 	"testing"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 func TestProbeModelIDPrefersExplicitSpecValue(t *testing.T) {

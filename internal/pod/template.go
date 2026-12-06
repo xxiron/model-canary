@@ -26,7 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// TemplateHash 对 template 取规范化 JSON 的 sha256 全值，写进 model-rollout/template-hash 注解
+// TemplateHash 对 template 取规范化 JSON 的 sha256 全值，写进 model-canary/template-hash 注解
 // （详细设计 12.3）。
 //
 // 为什么不能直接 sha256(json.Marshal(template))：

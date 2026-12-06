@@ -22,7 +22,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // TimeoutVerdict 是一次超时判定的结论（详细设计 3.3、6.1）。
@@ -68,7 +68,7 @@ func (p Progress) Any() bool {
 // 默认 progressDeadlineSeconds=600 会被判成卡住，每次发布都在 600 秒被误判超时回滚。
 func (r *Reconciler) progressNow(
 	ctx context.Context,
-	cr *v1alpha1.ModelRollout,
+	cr *v1alpha1.ModelCanary,
 	now time.Time,
 ) Progress {
 	return Progress{StillLoading: r.anyPodStillLoading(ctx, cr, now)}
@@ -109,7 +109,7 @@ const maxReconcileSkips = 3
 //
 // 这个函数**不写 status**：它只回结论，写 lastProgressAt / reconcileSkips 的副作用
 // 由 Reconciler 在这一轮末尾统一做——读写时机必须固定，见详细设计 3.3。
-func (r *Reconciler) CheckTimeout(cr *v1alpha1.ModelRollout, now time.Time, progress Progress) (TimeoutVerdict, error) {
+func (r *Reconciler) CheckTimeout(cr *v1alpha1.ModelCanary, now time.Time, progress Progress) (TimeoutVerdict, error) {
 	spec := cr.Spec
 	status := cr.Status
 

@@ -29,7 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // 判定阈值都是设计文档写死的数，不做成配置（详细设计 5.2、8.2）：
@@ -50,7 +50,7 @@ const minProbeTimeout = 4 * time.Second
 type Prober interface {
 	// ProbeAll 并发探测一批 Pod，返回每个 Pod 这一轮的结论，以及更新后的计数器。
 	// 第二个返回值的键是 Slot 字符串；Pod UID 变化时全部字段一起重置（详细设计 6.1、12.2）。
-	ProbeAll(ctx context.Context, pods []*corev1.Pod, spec v1alpha1.ModelRolloutSpec, state map[string]v1alpha1.ProbeState) (ProbeAllResult, error)
+	ProbeAll(ctx context.Context, pods []*corev1.Pod, spec v1alpha1.ModelCanarySpec, state map[string]v1alpha1.ProbeState) (ProbeAllResult, error)
 }
 
 // ProbeResult 只描述单个 Pod 这一轮的探测结果，不带计数器（详细设计 6.1）。
@@ -102,7 +102,7 @@ type probeOutcome struct {
 //
 // 单 Pod 的探测失败不是 error，只体现在 ProbeResult 和计数器里；
 // 只有上下文已经取消时才回 error。
-func (p *Prober1) ProbeAll(ctx context.Context, pods []*corev1.Pod, spec v1alpha1.ModelRolloutSpec, state map[string]v1alpha1.ProbeState) (ProbeAllResult, error) {
+func (p *Prober1) ProbeAll(ctx context.Context, pods []*corev1.Pod, spec v1alpha1.ModelCanarySpec, state map[string]v1alpha1.ProbeState) (ProbeAllResult, error) {
 	// 返回的是输入状态的副本：本轮只更新传进来的这些 Pod，
 	// 不动其它位置。清理「当前不存在的位置」由调用方每轮末尾统一做（详细设计 5.2、12.2），
 	// 因为一次 ProbeAll 可能只传入要探测的子集（比如只探 canary）。
@@ -184,7 +184,7 @@ func (p *Prober1) probePod(
 	slot v1alpha1.Slot,
 	key string,
 	st v1alpha1.ProbeState,
-	spec v1alpha1.ModelRolloutSpec,
+	spec v1alpha1.ModelCanarySpec,
 ) probeOutcome {
 	now := p.now()
 	container := mainContainerStatus(pod, spec)
@@ -406,7 +406,7 @@ func inProbeSuppressWindow(pod *corev1.Pod, cs *corev1.ContainerStatus, restarte
 //
 // 优先按 servicePort 找（5.2 探测的就是这个端口），其次按申请了 nvidia.com/gpu 的容器，
 // 最后退回第一个容器。sidecar 的重启和就绪不代表模型可服务，不能拿它们判。
-func mainContainerStatus(pod *corev1.Pod, spec v1alpha1.ModelRolloutSpec) *corev1.ContainerStatus {
+func mainContainerStatus(pod *corev1.Pod, spec v1alpha1.ModelCanarySpec) *corev1.ContainerStatus {
 	port := servicePort(spec)
 	var byPort, byGPU *corev1.ContainerStatus
 	for i := range pod.Status.ContainerStatuses {
@@ -477,11 +477,11 @@ func slotOf(pod *corev1.Pod) (v1alpha1.Slot, bool) {
 }
 
 // probeBaseURL 直连 PodIP 和 servicePort，不走 Service（详细设计 5.2）。
-func probeBaseURL(pod *corev1.Pod, spec v1alpha1.ModelRolloutSpec) string {
+func probeBaseURL(pod *corev1.Pod, spec v1alpha1.ModelCanarySpec) string {
 	return "http://" + net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(servicePort(spec))))
 }
 
-func servicePort(spec v1alpha1.ModelRolloutSpec) int32 {
+func servicePort(spec v1alpha1.ModelCanarySpec) int32 {
 	// 和 analyze / warmup 共用同一个口径（CR 第 2 轮 #9）：探测端口只有一个来源，
 	// 即 CR 的 spec.servicePort，缺省 DefaultServicePort。这里没有模板，传 nil。
 	return v1alpha1.ServicePortOf(nil, spec.ServicePort)
@@ -497,7 +497,7 @@ func servicePort(spec v1alpha1.ModelRolloutSpec) int32 {
 // 给新对象填默认值，所以这里不能再把 0 当成「没设置」去替换成 30，否则
 // 「0 表示立即探测」的语义永远走不到。负数只可能是代码里构造出来的非法对象，
 // 按默认值兜底。
-func probeInitialDelay(spec v1alpha1.ModelRolloutSpec) time.Duration {
+func probeInitialDelay(spec v1alpha1.ModelCanarySpec) time.Duration {
 	seconds := spec.ProbeInitialDelaySeconds
 	if seconds < 0 {
 		seconds = v1alpha1.DefaultProbeInitialDelaySeconds
@@ -505,7 +505,7 @@ func probeInitialDelay(spec v1alpha1.ModelRolloutSpec) time.Duration {
 	return time.Duration(seconds) * time.Second
 }
 
-func ttftThreshold(spec v1alpha1.ModelRolloutSpec) int64 {
+func ttftThreshold(spec v1alpha1.ModelCanarySpec) int64 {
 	millis := spec.ReadinessTTFTMillis
 	if millis <= 0 {
 		millis = v1alpha1.DefaultReadinessTTFTMillis
@@ -514,12 +514,12 @@ func ttftThreshold(spec v1alpha1.ModelRolloutSpec) int64 {
 }
 
 // probeTimeout 是单次探测超时 = max(4 秒, 2×readinessTTFTMillis)（详细设计 5.2）。
-func probeTimeout(spec v1alpha1.ModelRolloutSpec) time.Duration {
+func probeTimeout(spec v1alpha1.ModelCanarySpec) time.Duration {
 	timeout := max(2*time.Duration(ttftThreshold(spec))*time.Millisecond, minProbeTimeout)
 	return timeout
 }
 
-func (p *Prober1) timeoutFor(spec v1alpha1.ModelRolloutSpec) time.Duration {
+func (p *Prober1) timeoutFor(spec v1alpha1.ModelCanarySpec) time.Duration {
 	if p.Timeout > 0 {
 		return p.Timeout
 	}

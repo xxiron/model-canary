@@ -32,7 +32,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // maxResponseBytes 是响应体的读取上限。探测只关心有没有 token 和首字节时刻，

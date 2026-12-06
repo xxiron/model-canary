@@ -3,8 +3,8 @@
 # analysis.endpoint 指向 9999，那里没有 /metrics：每次采样都失败，
 # 按 5.3 首个点丢弃、其后各点同样丢弃，validSamples 一直是 0。
 # 观察期到期时应当「放行 + 告警」，而不是像旧实现那样按不通过回滚。
-apiVersion: modelrollout.model-rollout.io/v1alpha1
-kind: ModelRollout
+apiVersion: modelcanary.model-canary.io/v1alpha1
+kind: ModelCanary
 metadata:
   name: fake-qwen-nometrics
   namespace: llm
@@ -46,7 +46,7 @@ spec:
     spec:
       containers:
         - name: vllm
-          image: model-rollout/fake-model:1
+          image: model-canary/fake-model:1
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

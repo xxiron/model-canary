@@ -21,13 +21,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
-// ModelRolloutSpec 对应需求文档 / 详细设计 2.1、2.2。默认值全部写在 CRD schema 里，
+// ModelCanarySpec 对应需求文档 / 详细设计 2.1、2.2。默认值全部写在 CRD schema 里，
 // 不用 webhook 填（详细设计 2.2 最后一段）。
 //
 // 字段分两类：
 //   - 影响 Pod 的（revision、template、modelMemoryBytes）：变化即进入发布路径；
 //   - 只影响流量 / 超时 / 判据的：不进 spec 指纹，不进发布判定（详细设计 12.3）。
-type ModelRolloutSpec struct {
+type ModelCanarySpec struct {
 	// Replicas 是服务级期望副本数，必填，无默认。
 	Replicas int32 `json:"replicas"`
 
@@ -265,9 +265,9 @@ type MetricRule struct {
 	QuantilePercent int32 `json:"quantilePercent,omitempty"`
 }
 
-// ModelRolloutStatus 对应详细设计 2.1 的 Status 类图与 12.7 的写入/清理时机表。
+// ModelCanaryStatus 对应详细设计 2.1 的 Status 类图与 12.7 的写入/清理时机表。
 // 所有字段都由 StatusStore 按字段级 Patch 写入，不做整对象覆盖（详细设计 6.3）。
-type ModelRolloutStatus struct {
+type ModelCanaryStatus struct {
 	// Phase 是当前阶段，即使 Idle 也要写（详细设计 12.7）。
 	// +kubebuilder:default="Idle"
 	// +optional
@@ -429,16 +429,16 @@ type ModelRolloutStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:shortName=mr,scope=Namespaced
+// +kubebuilder:resource:shortName=mc,scope=Namespaced
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Stable",type=string,JSONPath=`.status.stableRevision`
 // +kubebuilder:printcolumn:name="Active",type=string,JSONPath=`.status.activeRevision`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// ModelRollout 是 ModelRollout 的 Schema。
+// ModelCanary 是 ModelCanary 的 Schema。
 //
 // 注意：status 子资源必须开（+kubebuilder:subresource:status），控制器只写 status。
-type ModelRollout struct {
+type ModelCanary struct {
 	metav1.TypeMeta `json:",inline"`
 
 	// metadata 是标准对象元数据。
@@ -447,18 +447,18 @@ type ModelRollout struct {
 
 	// spec 是用户声明的期望状态。
 	// +required
-	Spec ModelRolloutSpec `json:"spec"`
+	Spec ModelCanarySpec `json:"spec"`
 
 	// status 是控制器上报的观测状态，唯一写入口是 StatusStore。
 	// +optional
-	Status ModelRolloutStatus `json:"status,omitzero"`
+	Status ModelCanaryStatus `json:"status,omitzero"`
 }
 
 // +kubebuilder:object:root=true
 
-// ModelRolloutList 包含一组 ModelRollout。
-type ModelRolloutList struct {
+// ModelCanaryList 包含一组 ModelCanary。
+type ModelCanaryList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`
-	Items           []ModelRollout `json:"items"`
+	Items           []ModelCanary `json:"items"`
 }

@@ -31,8 +31,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/capacity"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/capacity"
 )
 
 // 本包的几个前置条件错误。都是配置/入参问题，重试不会变好，调用方按 ApiError 或 Failed 处理。
@@ -70,7 +70,7 @@ type Manager struct {
 	// Name 是 CR 名，也是 Pod 名的前缀（详细设计 2.4：{CR 名}-{release}-{序号}）。
 	// EnsureReplicas / Rebuild 要用它拼名字，PatchPodLabels 要用它修 name 标签。
 	Name string
-	// MemoryBytes 是单副本显存声明值，建 Pod 时写进 model-rollout/memory-bytes 注解（2.3）。
+	// MemoryBytes 是单副本显存声明值，建 Pod 时写进 model-canary/memory-bytes 注解（2.3）。
 	// ModelRevision 里没有这个字段，所以按 Manager 的配置传。
 	MemoryBytes int64
 	// Now 是可替换的时钟，测试用；nil 时取 time.Now。
@@ -364,7 +364,7 @@ func (m *Manager) PatchPodLabels(ctx context.Context, pod *corev1.Pod, want v1al
 	return fmt.Errorf("pod: patch 标签 %s: resourceVersion 冲突重试 %d 次仍失败", key.Name, maxPodPatchAttempts)
 }
 
-// PatchPodCondition 只写 readinessGate 的 model-rollout/ProbePassed 这一条 condition，
+// PatchPodCondition 只写 readinessGate 的 model-canary/ProbePassed 这一条 condition，
 // 不改 kubelet 或别人维护的 condition。写之前先读一次现状。
 //
 // 结论（status + reason）没变时不写，尤其不刷新 LastTransitionTime：那会让它的含义从

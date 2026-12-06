@@ -30,7 +30,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // StatusStore 是 status 的唯一写入口，Patch 与 AppendHistory 都要能报出来，
@@ -48,7 +48,7 @@ func TestStatusStoreReportsEveryWrite(t *testing.T) {
 		got = append(got, action+"/"+outcome)
 	}
 
-	if err := f.r.Status.Patch(f.ctx(), f.key(), func(st *v1alpha1.ModelRolloutStatus) {
+	if err := f.r.Status.Patch(f.ctx(), f.key(), func(st *v1alpha1.ModelCanaryStatus) {
 		st.ObservedGeneration = 7
 	}); err != nil {
 		t.Fatalf("Patch 失败: %v", err)
@@ -70,7 +70,7 @@ func TestStatusStoreReportsEveryWrite(t *testing.T) {
 
 	// 没装回调时不能 panic：单测和 server 之外的工具会这么用。
 	f.r.Status.OnWrite = nil
-	if err := f.r.Status.Patch(f.ctx(), f.key(), func(st *v1alpha1.ModelRolloutStatus) {
+	if err := f.r.Status.Patch(f.ctx(), f.key(), func(st *v1alpha1.ModelCanaryStatus) {
 		st.ObservedGeneration = 8
 	}); err != nil {
 		t.Fatalf("OnWrite 为 nil 时 Patch 失败: %v", err)

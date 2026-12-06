@@ -1,4 +1,4 @@
-# 真 GPU 版本的 ModelRollout：模板里跑的是真 vLLM（Qwen2.5-0.5B），
+# 真 GPU 版本的 ModelCanary：模板里跑的是真 vLLM（Qwen2.5-0.5B），
 # 走显卡而不是 test/e2e/fakemodel。
 #
 # 单卡 8GB 的前提：
@@ -8,8 +8,8 @@
 #
 # /dev/dxg 是 WSL2 的 GPU 直通设备。Docker Desktop 的容器靠 nvidia runtime 注入它，
 # k8s 的 Pod 这里用 hostPath 自己挂进来，driver 库已经烤进镜像。
-apiVersion: modelrollout.model-rollout.io/v1alpha1
-kind: ModelRollout
+apiVersion: modelcanary.model-canary.io/v1alpha1
+kind: ModelCanary
 metadata:
   name: qwen05
   namespace: llm

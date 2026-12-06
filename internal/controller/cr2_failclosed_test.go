@@ -26,9 +26,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/capacity"
-	"github.com/xxiron/model-rollout/internal/clock"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/capacity"
+	"github.com/xxiron/model-canary/internal/clock"
 )
 
 // 这一组测试钉住 CR2 #3 的修复：listPods 失败必须 fail-closed。
@@ -69,7 +69,7 @@ func TestPlanCapacityFailsClosedWhenPodsUnlistable(t *testing.T) {
 	c := fake.NewClientBuilder().
 		WithScheme(NewTestScheme()).
 		WithObjects(cr).
-		WithStatusSubresource(&v1alpha1.ModelRollout{}).
+		WithStatusSubresource(&v1alpha1.ModelCanary{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 				if _, ok := list.(*corev1.PodList); ok {

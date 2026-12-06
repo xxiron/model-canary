@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // StatusStore 是 status 的唯一写入口（详细设计 6.1、6.3）。
@@ -71,8 +71,8 @@ func (s *StatusStore) reader() client.Reader {
 }
 
 // Get 读当前对象。NotFound 原样返回，调用方用 client.IgnoreNotFound 处理。
-func (s *StatusStore) Get(ctx context.Context, key types.NamespacedName) (*v1alpha1.ModelRollout, error) {
-	cr := &v1alpha1.ModelRollout{}
+func (s *StatusStore) Get(ctx context.Context, key types.NamespacedName) (*v1alpha1.ModelCanary, error) {
+	cr := &v1alpha1.ModelCanary{}
 	if err := s.Client.Get(ctx, key, cr); err != nil {
 		return nil, err
 	}
@@ -94,7 +94,7 @@ func (s *StatusStore) notifyWrite(action string, err error) {
 // mutate 是对 status 的修改函数，在本函数内部对刚读到的对象生效，
 // 这样每次 409 重试都能基于最新的 resourceVersion 和最新的 status 重算，
 // 而不是把一个基于旧 status 算出的 patch 硬推上去。
-func (s *StatusStore) Patch(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.ModelRolloutStatus)) error {
+func (s *StatusStore) Patch(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.ModelCanaryStatus)) error {
 	return s.patch(ctx, key, "patch", mutate)
 }
 
@@ -106,7 +106,7 @@ func (s *StatusStore) patch(
 	ctx context.Context,
 	key types.NamespacedName,
 	action string,
-	mutate func(*v1alpha1.ModelRolloutStatus),
+	mutate func(*v1alpha1.ModelCanaryStatus),
 ) (err error) {
 	defer func() { s.notifyWrite(action, err) }()
 
@@ -124,7 +124,7 @@ func (s *StatusStore) patch(
 			}
 		}
 
-		cr := &v1alpha1.ModelRollout{}
+		cr := &v1alpha1.ModelCanary{}
 		if err := s.reader().Get(ctx, key, cr); err != nil {
 			return fmt.Errorf("StatusStore.Patch: get: %w", err)
 		}
@@ -173,7 +173,7 @@ func (s *StatusStore) AppendHistory(
 	record v1alpha1.RevisionRecord,
 	now time.Time,
 ) error {
-	return s.patch(ctx, key, "history", func(st *v1alpha1.ModelRolloutStatus) {
+	return s.patch(ctx, key, "history", func(st *v1alpha1.ModelCanaryStatus) {
 		if historyHasRecord(st.RevisionHistory, record) {
 			return
 		}

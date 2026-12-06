@@ -27,8 +27,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
-	"github.com/xxiron/model-rollout/internal/protocol"
+	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-canary/internal/protocol"
 )
 
 // probeError 直接复用协议层的错误类型，不另立一套：
@@ -59,7 +59,7 @@ func newProbeClient(timeout time.Duration) *http.Client {
 
 // readinessPath 只认 /v1/completions，其余一律按 /v1/chat/completions 处理。
 // CRD 和 webhook 已经把取值限死在两个里（详细设计 8.3），这里只是兜底。
-func readinessPath(spec v1alpha1.ModelRolloutSpec) string {
+func readinessPath(spec v1alpha1.ModelCanarySpec) string {
 	if spec.ReadinessPath == v1alpha1.ReadinessPathCompletions {
 		return v1alpha1.ReadinessPathCompletions
 	}
@@ -77,7 +77,7 @@ func (p *Prober1) fetchModelID(
 	client *http.Client,
 	timeout time.Duration,
 	base string,
-	spec v1alpha1.ModelRolloutSpec,
+	spec v1alpha1.ModelCanarySpec,
 ) (string, *probeError) {
 	if model := strings.TrimSpace(spec.Runtime.Model); model != "" {
 		return model, nil
@@ -102,7 +102,7 @@ func (p *Prober1) fetchModelID(
 // 现在还没有 spec 字段承载它（P3 的 runtime.authSecretRef），先返回空串：
 // 探测目标在集群内、默认不校验鉴权。留这个函数是为了让接入点唯一，
 // 加字段时只改这一处，不用翻遍探测路径。
-func authTokenOf(_ v1alpha1.ModelRolloutSpec) string {
+func authTokenOf(_ v1alpha1.ModelCanarySpec) string {
 	return ""
 }
 
@@ -115,7 +115,7 @@ func (p *Prober1) postProbe(
 	client *http.Client,
 	timeout time.Duration,
 	base string,
-	spec v1alpha1.ModelRolloutSpec,
+	spec v1alpha1.ModelCanarySpec,
 	modelID string,
 	text string,
 ) ([]byte, int64, *probeError) {

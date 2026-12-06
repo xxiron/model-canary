@@ -23,7 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/xxiron/model-rollout/api/v1alpha1"
+	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
 // 本文件实现详细设计 9.1 的 model_rollout_* 指标。
@@ -48,7 +48,7 @@ var (
 	rolloutTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "model_rollout_rollout_total",
-			Help: "ModelRollout 发布完成次数，按 result 分（Succeeded/Failed/Aborted）。",
+			Help: "ModelCanary 发布完成次数，按 result 分（Succeeded/Failed/Aborted）。",
 		},
 		[]string{"result"},
 	)
@@ -58,7 +58,7 @@ var (
 	rolloutDurationSeconds = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "model_rollout_rollout_duration_seconds",
-			Help:    "ModelRollout 发布耗时（秒），从进 Preflight 到终局。",
+			Help:    "ModelCanary 发布耗时（秒），从进 Preflight 到终局。",
 			Buckets: []float64{30, 60, 120, 300, 600, 1200, 1800, 3600, 7200},
 		},
 		[]string{"result"},
@@ -68,7 +68,7 @@ var (
 	rollbackTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "model_rollout_rollback_total",
-			Help: "ModelRollout 回滚次数，按 source 分（Auto/Manual）。",
+			Help: "ModelCanary 回滚次数，按 source 分（Auto/Manual）。",
 		},
 		[]string{"source"},
 	)
@@ -77,7 +77,7 @@ var (
 	rollbackDurationSeconds = prometheus.NewHistogram(
 		prometheus.HistogramOpts{
 			Name:    "model_rollout_rollback_duration_seconds",
-			Help:    "ModelRollout 回滚耗时（秒），从进 RollingBack 到 RolledBack。",
+			Help:    "ModelCanary 回滚耗时（秒），从进 RollingBack 到 RolledBack。",
 			Buckets: []float64{10, 30, 60, 120, 300, 600, 1200, 1800},
 		},
 	)
@@ -87,7 +87,7 @@ var (
 	capacityRejectedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "model_rollout_capacity_rejected_total",
-			Help: "ModelRollout 容量拒绝次数，按 reason 分（CapacityInsufficient/NodeCapacityUnknown）。",
+			Help: "ModelCanary 容量拒绝次数，按 reason 分（CapacityInsufficient/NodeCapacityUnknown）。",
 		},
 		[]string{labelReason},
 	)
@@ -96,7 +96,7 @@ var (
 	pendingTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "model_rollout_pending_total",
-			Help: "ModelRollout 的 Pod 长时间 Pending 次数，按 reason 分。",
+			Help: "ModelCanary 的 Pod 长时间 Pending 次数，按 reason 分。",
 		},
 		[]string{labelReason},
 	)
@@ -109,7 +109,7 @@ var (
 	phaseGauge = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "model_rollout_phase",
-			Help: "当前处于各阶段的 ModelRollout 数量。",
+			Help: "当前处于各阶段的 ModelCanary 数量。",
 		},
 		[]string{labelPhase},
 	)
@@ -119,7 +119,7 @@ var (
 	phaseStalledSeconds = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "model_rollout_phase_stalled_seconds",
-			Help:    "ModelRollout 在进入下一阶段前停留的时长（秒），按 phase 分。",
+			Help:    "ModelCanary 在进入下一阶段前停留的时长（秒），按 phase 分。",
 			Buckets: []float64{30, 60, 120, 300, 600, 1200, 1800, 3600},
 		},
 		[]string{labelPhase},
@@ -130,7 +130,7 @@ var (
 	statusWriteTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "model_rollout_status_write_total",
-			Help: "ModelRollout 的 status 写入次数，按 action/outcome 分。",
+			Help: "ModelCanary 的 status 写入次数，按 action/outcome 分。",
 		},
 		[]string{"action", "outcome"},
 	)
@@ -140,7 +140,7 @@ var (
 	eventTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "model_rollout_event_total",
-			Help: "ModelRollout 的 Event 发送次数，按 reason/outcome 分（emitted/suppressed）。",
+			Help: "ModelCanary 的 Event 发送次数，按 reason/outcome 分（emitted/suppressed）。",
 		},
 		[]string{labelReason, "outcome"},
 	)

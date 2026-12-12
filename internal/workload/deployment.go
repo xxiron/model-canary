@@ -71,6 +71,20 @@ type Request struct {
 // Manager 是受管 Deployment 的唯一操作入口。
 type Manager struct {
 	Client client.Client
+	// Reader 用于按名字直读 ReplicaSet。
+	//
+	// 不走 Client 的缓存：缓存会为全集群 ReplicaSet 建 informer，而这里只是为了核对
+	// Pod → ReplicaSet → Deployment 的归属链。为 nil 时退回 Client（单测的 fake client
+	// 没有缓存，行为等价）。
+	Reader client.Reader
+}
+
+// reader 返回直读用的 client。
+func (m *Manager) reader() client.Reader {
+	if m.Reader != nil {
+		return m.Reader
+	}
+	return m.Client
 }
 
 // DeploymentName 返回 release 对应的 Deployment 名。
@@ -233,7 +247,7 @@ func (m *Manager) ownedByDeployment(
 	if !ok {
 		loaded := &appsv1.ReplicaSet{}
 		key := types.NamespacedName{Namespace: pod.Namespace, Name: owner.Name}
-		if err := m.Client.Get(ctx, key, loaded); err != nil {
+		if err := m.reader().Get(ctx, key, loaded); err != nil {
 			return false
 		}
 		replicaSet = loaded

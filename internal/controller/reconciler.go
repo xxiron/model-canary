@@ -59,12 +59,13 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=apps,resources=replicasets,verbs=get
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 
 // NewReconciler 组装生产实现。
 func NewReconciler(mgr ctrl.Manager) *Reconciler {
-	workloadManager := &workload.Manager{Client: mgr.GetClient()}
+	workloadManager := &workload.Manager{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}
 	trafficManager := &traffic.Manager{Client: mgr.GetClient(), Now: time.Now}
 
 	verifier := &accept.HTTPVerifier{

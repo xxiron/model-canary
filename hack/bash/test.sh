@@ -31,7 +31,8 @@ ROOT="$(pwd)"
 
 if [ "${SKIP_ENVTEST}" = "1" ]; then
   echo "=== go test -race (no envtest) ==="
-  PKGS=$(go list ./... | grep -v '/test/e2e' | grep -v '/internal/controller$' | grep -v '/internal/webhook/')
+  # 只有 internal/controller 依赖 envtest，Windows 上编译不过，其余包都能跑。
+  PKGS=$(go list ./... | grep -v '/internal/controller$')
   # shellcheck disable=SC2086
   exec go test -race ${PKGS} -count=1
 fi

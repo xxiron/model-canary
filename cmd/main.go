@@ -35,9 +35,9 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
-	"github.com/xxiron/model-canary/internal/controller"
-	webhookv1alpha1 "github.com/xxiron/model-canary/internal/webhook/v1alpha1"
+	modelcutoverv1alpha1 "github.com/xxiron/model-cutover/api/v1alpha1"
+	"github.com/xxiron/model-cutover/internal/controller"
+	webhookv1alpha1 "github.com/xxiron/model-cutover/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -49,7 +49,7 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
-	utilruntime.Must(modelcanaryv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(modelcutoverv1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -165,7 +165,7 @@ func main() {
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "67789a03.model-canary.io",
+		LeaderElectionID:       "67789a03.model-cutover.io",
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
 		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
@@ -184,13 +184,13 @@ func main() {
 	}
 
 	if err := controller.NewReconciler(mgr).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "modelcanary")
+		setupLog.Error(err, "Failed to create controller", "controller", "modelcutover")
 		os.Exit(1)
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupModelCanaryWebhookWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelCanary")
+		if err := webhookv1alpha1.SetupModelCutoverWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create webhook", "webhook", "ModelCutover")
 			os.Exit(1)
 		}
 	}

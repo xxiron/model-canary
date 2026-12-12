@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-// Fake 是可手动快进的时钟，只在测试里用（详细设计第 10 节）。
+// Fake 是可手动快进的时钟，只在测试里用。
 type Fake struct {
 	mu  sync.Mutex
 	now time.Time

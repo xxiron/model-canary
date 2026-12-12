@@ -1,0 +1,79 @@
+apiVersion: modelcutover.model-cutover.io/v1alpha1
+kind: ModelCutover
+metadata:
+  name: qwen2-7b
+  namespace: default
+  labels:
+    app.kubernetes.io/name: model-cutover
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  # 权重/模型的不可变内容摘要。只接受 digest，不接受会漂移的 tag。
+  revision: "sha256:3f9a1c0d8b2e4f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+
+  # 服务级期望副本数，至少 1。
+  replicas: 1
+
+  # 稳定入口的对外端口。创建后固定，容器端口由 runtime.port 决定。
+  servicePort: 8000
+
+  # Surge（默认）：保留完整旧版，候选全部验收后切流。
+  # ScaleInFirst：先停旧再起新，明确接受更新与必要恢复中的停机。
+  updateStrategy: Surge
+
+  runtime:
+    protocol: openai
+    model: qwen2-7b
+    path: /v1/chat/completions
+    port: 8000
+
+  gpu:
+    mode: Exclusive
+
+  timeBudget:
+    rolloutSeconds: 1800
+    recoverySeconds: 900
+    cleanupSeconds: 300
+    propagationSeconds: 10
+
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vllm
+    spec:
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.11.0
+          args:
+            - "--model=/models/qwen2-7b"
+            - "--port=8000"
+            - "--served-model-name=qwen2-7b"
+            - "--gpu-memory-utilization=0.9"
+          ports:
+            # Service 的 targetPort 固定指向这个命名端口，各版本运行端口可以不同。
+            - name: http
+              containerPort: 8000
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+            requests:
+              nvidia.com/gpu: 1
+          # 原生探针是删除自定义 readiness gate 之后唯一的接流依据。
+          startupProbe:
+            httpGet:
+              path: /v1/models
+              port: http
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: http
+            periodSeconds: 5
+          volumeMounts:
+            - name: models
+              mountPath: /models
+              readOnly: true
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: qwen2-7b-weights

@@ -1,31 +1,5 @@
 ---
 apiVersion: admissionregistration.k8s.io/v1
-kind: MutatingWebhookConfiguration
-metadata:
-  name: mutating-webhook-configuration
-webhooks:
-- admissionReviewVersions:
-  - v1
-  clientConfig:
-    service:
-      name: webhook-service
-      namespace: system
-      path: /mutate-modelcanary-model-canary-io-v1alpha1-modelcanary
-  failurePolicy: Fail
-  name: mmodelcanary-v1alpha1.kb.io
-  rules:
-  - apiGroups:
-    - modelcanary.model-canary.io
-    apiVersions:
-    - v1alpha1
-    operations:
-    - CREATE
-    - UPDATE
-    resources:
-    - modelcanaries
-  sideEffects: None
----
-apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
 metadata:
   name: validating-webhook-configuration
@@ -36,17 +10,17 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-modelcanary-model-canary-io-v1alpha1-modelcanary
+      path: /validate-modelcutover-model-cutover-io-v1alpha1-modelcutover
   failurePolicy: Fail
-  name: vmodelcanary-v1alpha1.kb.io
+  name: vmodelcutover-v1alpha1.kb.io
   rules:
   - apiGroups:
-    - modelcanary.model-canary.io
+    - modelcutover.model-cutover.io
     apiVersions:
     - v1alpha1
     operations:
     - CREATE
     - UPDATE
     resources:
-    - modelcanaries
+    - modelcutovers
   sideEffects: None

@@ -16,99 +16,72 @@ limitations under the License.
 
 package v1alpha1
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-// 三态默认值：nil 一律按「开着」处理。
-//
-// 这条不是风格问题：TTFT 门栏和指标分析一直是默认生效的，
-// 把 nil 当成关闭等于一次不声明的行为变更，现网的就绪判据会静默变松。
-func TestOptionalFlagsDefaultToEnabled(t *testing.T) {
-	spec := ModelCanarySpec{}
-	if !spec.PerformanceProbeEnabledOrDefault() {
-		t.Fatal("performanceProbeEnabled 未设置时应视为 true")
+// TestRuntimeDefaults 验证 runtime 的空值折叠与快照往返。
+func TestRuntimeDefaults(t *testing.T) {
+	empty := RuntimeSpec{}
+	if got := empty.ProtocolOrDefault(); got != ProtocolOpenAI {
+		t.Fatalf("空协议应折叠成 %q，实际 %q", ProtocolOpenAI, got)
 	}
-	if !spec.Analysis.EnabledOrDefault() {
-		t.Fatal("analysis.enabled 未设置时应视为 true")
+	if got := empty.PathOrDefault(); got != InferencePathChatCompletions {
+		t.Fatalf("空路径应折叠成 %q，实际 %q", InferencePathChatCompletions, got)
 	}
-
-	spec.PerformanceProbeEnabled = new(false)
-	if spec.PerformanceProbeEnabledOrDefault() {
-		t.Fatal("显式 false 时应为 false")
-	}
-	spec.Analysis.Enabled = new(false)
-	if spec.Analysis.EnabledOrDefault() {
-		t.Fatal("显式 false 时应为 false")
+	if got := empty.PortOrDefault(); got != DefaultRuntimePort {
+		t.Fatalf("空端口应折叠成 %d，实际 %d", DefaultRuntimePort, got)
 	}
 
-	spec.PerformanceProbeEnabled = new(true)
-	if !spec.PerformanceProbeEnabledOrDefault() {
-		t.Fatal("显式 true 时应为 true")
+	original := RuntimeSpec{
+		Protocol:      ProtocolOpenAI,
+		Model:         "demo",
+		Path:          InferencePathCompletions,
+		Port:          9000,
+		AuthSecretRef: "demo-auth",
+	}
+	restored := original.Snapshot().AsSpec()
+	if restored != original {
+		t.Fatalf("快照往返应保持相等：%+v != %+v", restored, original)
 	}
 }
 
-// 协议默认值：空串折成 openai。
-func TestProtocolDefaultsToOpenAI(t *testing.T) {
-	if got := (ModelCanarySpec{}).ProtocolOrDefault(); got != ProtocolOpenAI {
-		t.Fatalf("空 protocol 应折成 %q，实际 %q", ProtocolOpenAI, got)
+// TestTimeBudgetDurations 验证三种预算独立且 0 折叠成默认值。
+func TestTimeBudgetDurations(t *testing.T) {
+	empty := TimeBudget{}
+	if empty.RolloutDuration() != time.Duration(DefaultRolloutSeconds)*time.Second {
+		t.Fatal("发布预算应为默认值")
 	}
-	spec := ModelCanarySpec{}
-	spec.Runtime.Protocol = ProtocolOpenAI
-	if got := spec.ProtocolOrDefault(); got != ProtocolOpenAI {
-		t.Fatalf("protocol = %q", got)
+	if empty.RecoveryDuration() != time.Duration(DefaultRecoverySeconds)*time.Second {
+		t.Fatal("恢复预算应为默认值")
+	}
+	if empty.CleanupDuration() != time.Duration(DefaultCleanupSeconds)*time.Second {
+		t.Fatal("收尾预算应为默认值")
+	}
+
+	custom := TimeBudget{RolloutSeconds: 60, RecoverySeconds: 30, CleanupSeconds: 10, PropagationSeconds: 3}
+	if custom.RolloutDuration() != time.Minute {
+		t.Fatal("发布预算应为 60 秒")
+	}
+	if custom.PropagationDuration() != 3*time.Second {
+		t.Fatal("传播等待应为 3 秒")
 	}
 }
 
-// endpoint 的三种写法都要解析对，非法值要退回默认而不是把端口解析成 0。
-func TestMetricsTarget(t *testing.T) {
-	cases := []struct {
-		name        string
-		endpoint    string
-		servicePort int32
-		wantPort    int32
-		wantPath    string
-	}{
-		{name: "留空用 servicePort 加默认路径", servicePort: 8000, wantPort: 8000, wantPath: DefaultMetricsPath},
-		{name: "只写路径", endpoint: "/custom", servicePort: 8000, wantPort: 8000, wantPath: "/custom"},
-		{name: "只写端口", endpoint: "8081", servicePort: 8000, wantPort: 8081, wantPath: DefaultMetricsPath},
-		{name: "端口加路径", endpoint: "8081/metrics", servicePort: 8000, wantPort: 8081, wantPath: "/metrics"},
-		{name: "端口带尾斜杠按默认路径", endpoint: "8081/", servicePort: 8000, wantPort: 8081, wantPath: DefaultMetricsPath},
-		{name: "非法端口退回默认", endpoint: "0", servicePort: 8000, wantPort: 8000, wantPath: DefaultMetricsPath},
-		{name: "超界端口退回默认", endpoint: "70000", servicePort: 8000, wantPort: 8000, wantPath: DefaultMetricsPath},
-		{name: "非数字退回默认", endpoint: "abc", servicePort: 8000, wantPort: 8000, wantPath: DefaultMetricsPath},
-		{name: "servicePort 非法时用兜底值", servicePort: 0, wantPort: DefaultServicePort, wantPath: DefaultMetricsPath},
+// TestSpecDefaults 验证 spec 级默认值。
+func TestSpecDefaults(t *testing.T) {
+	spec := ModelCutoverSpec{}
+	if spec.StrategyOrDefault() != UpdateStrategySurge {
+		t.Fatal("默认更新方式应为 Surge")
 	}
-
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			spec := AnalysisSpec{Endpoint: c.endpoint}
-			port, path := spec.MetricsTarget(c.servicePort)
-			if port != c.wantPort || path != c.wantPath {
-				t.Fatalf("MetricsTarget = (%d, %q)，应为 (%d, %q)", port, path, c.wantPort, c.wantPath)
-			}
-		})
+	if spec.ReplicasOrDefault() != DefaultReplicas {
+		t.Fatal("默认副本数应为 1")
 	}
-}
-
-// 校验与解析必须同口径：校验放行的写法，解析不能退回默认。
-func TestValidateMetricsEndpointAgreesWithParsing(t *testing.T) {
-	valid := []string{"", "/metrics", "/a/b", "8081", "8081/metrics", "65535"}
-	for _, raw := range valid {
-		if err := ValidateMetricsEndpoint(raw); err != nil {
-			t.Fatalf("%q 应当合法: %v", raw, err)
-		}
-		port, path := AnalysisSpec{Endpoint: raw}.MetricsTarget(8000)
-		if raw != "" && port == 0 {
-			t.Fatalf("%q 校验通过但解析出端口 0", raw)
-		}
-		if path == "" {
-			t.Fatalf("%q 解析出空路径", raw)
-		}
+	if spec.ServicePortOrDefault() != DefaultServicePort {
+		t.Fatal("默认 Service 端口应为 8000")
 	}
-
-	invalid := []string{"/", "metrics", "0", "70000", "abc", "8081/"}
-	for _, raw := range invalid {
-		if err := ValidateMetricsEndpoint(raw); err == nil {
-			t.Fatalf("%q 应当被拒", raw)
-		}
+	if spec.GPU.ModeOrDefault() != GPUModeExclusive {
+		t.Fatal("默认 GPU 模式应为独占整卡")
 	}
 }

@@ -18,8 +18,8 @@ package protocol
 
 // 本文件是 OpenAI 兼容协议的实现：请求体构造、响应校验、模型发现、单次推理调用。
 //
-// 探测（probe）、预热（pod）、观察期采样前的探活都走这里。之前这三个地方各写了一份
-// 请求体和响应解析，改一处忘一处是迟早的事（比如 max_tokens 的取值口径）。
+// 真实生成验收（internal/accept）走这里。协议细节只在这一处维护，
+// 避免请求体与响应解析出现两份口径。
 
 import (
 	"bytes"
@@ -32,7 +32,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-cutover/api/v1alpha1"
 )
 
 // maxResponseBytes 是响应体的读取上限。探测只关心有没有 token 和首字节时刻，
@@ -41,8 +41,7 @@ const maxResponseBytes = 1 << 20
 
 // Request 是一次 OpenAI 兼容推理请求。
 //
-// 只描述协议要求的字段，不带 CR 概念：MaxTokens 用 1 还是别的值由调用方按场景决定
-// （探测要 1，预热要 1，将来压测可能是别的数）。
+// 只描述协议要求的字段，不带 CR 概念：MaxTokens 用多少由调用方按场景决定。
 type Request struct {
 	// Path 是 /v1/chat/completions 或 /v1/completions。
 	Path string
@@ -50,7 +49,7 @@ type Request struct {
 	Model string
 	// Prompt 是用户输入。
 	Prompt string
-	// MaxTokens 是生成上限，探测与预热都是 1。
+	// MaxTokens 是生成上限。
 	MaxTokens int
 	// Temperature 固定 0：探测要的是稳定延迟，不是采样多样性。
 	Temperature float64
@@ -61,7 +60,7 @@ type Request struct {
 	AuthToken string `json:"-"`
 }
 
-// chatMessage 是 chat 路径的一条 message（详细设计 5.2）。
+// chatMessage 是 chat 路径的一条 message。
 type chatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -85,14 +84,14 @@ type completionRequest struct {
 	Stream      bool    `json:"stream"`
 }
 
-// BuildBody 按 OpenAI 兼容协议构造请求体（详细设计 5.2）：
+// BuildBody 按 OpenAI 兼容协议构造请求体（简化方案 6.4）：
 // chat 路径用 messages，completions 路径用 prompt；一律 stream=false。
 //
 // stream=false 是有意的：vLLM 在生成完成前不回收响应头，所以「首字节到达」
 // 就是首 token 到达的近似时刻；max_tokens=1 时这个近似只差一个 token 的解码时间。
 // 改成 streaming 之后首字节是 SSE 的首个事件帧，要另算，不在本期。
 func BuildBody(r Request) ([]byte, error) {
-	if r.Path == v1alpha1.ReadinessPathCompletions {
+	if r.Path == v1alpha1.InferencePathCompletions {
 		return json.Marshal(completionRequest{
 			Model:       r.Model,
 			Prompt:      r.Prompt,
@@ -124,7 +123,7 @@ type response struct {
 	} `json:"usage"`
 }
 
-// HasToken 判「200 且有 token」（详细设计 5.2）。
+// HasToken 判「200 且有 token」（简化方案 6.4）。
 // chat 看 message.content，completions 看 text；两者都空时再看 usage.completion_tokens，
 // 免得只把 token 数记在 usage 里的实现被误判成空响应。
 func HasToken(path string, body []byte) bool {
@@ -136,7 +135,7 @@ func HasToken(path string, body []byte) bool {
 		return false
 	}
 	choice := resp.Choices[0]
-	if path == v1alpha1.ReadinessPathCompletions {
+	if path == v1alpha1.InferencePathCompletions {
 		if strings.TrimSpace(choice.Text) != "" {
 			return true
 		}
@@ -169,7 +168,7 @@ func ModelIDs(ctx context.Context, c *http.Client, base string, timeout time.Dur
 
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, &Error{Kind: ErrStatus, Msg: fmt.Sprintf("/v1/models 返回 HTTP %d", resp.StatusCode)}
+		return nil, &Error{Kind: ErrStatus, StatusCode: resp.StatusCode, Msg: fmt.Sprintf("/v1/models 返回 HTTP %d", resp.StatusCode)}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
@@ -238,7 +237,7 @@ func Completion(
 
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, 0, &Error{Kind: ErrStatus, Msg: fmt.Sprintf("返回 HTTP %d", resp.StatusCode)}
+		return nil, 0, &Error{Kind: ErrStatus, StatusCode: resp.StatusCode, Msg: fmt.Sprintf("返回 HTTP %d", resp.StatusCode)}
 	}
 
 	body, ttft, ierr := readBody(ctx, resp.Body, start, now)

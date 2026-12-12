@@ -23,7 +23,7 @@ import (
 	"net"
 )
 
-// ErrorKind 区分失败的来源。只有传输层失败才进降级计数（详细设计 5.2）。
+// ErrorKind 区分失败的来源。
 type ErrorKind int
 
 const (
@@ -39,11 +39,13 @@ const (
 	ErrCanceled
 )
 
-// Error 是一次协议交互失败的分类结果。Kind 决定要不要动降级计数，Msg 写 Event 用。
+// Error 是一次协议交互失败的分类结果。Kind 决定失败来源，Msg 写 Event 用，
+// StatusCode 让调用方区分鉴权失败（401/403）与模型/请求错误（4xx）。
 type Error struct {
-	Kind ErrorKind
-	Msg  string
-	Err  error
+	Kind       ErrorKind
+	StatusCode int
+	Msg        string
+	Err        error
 }
 
 func (e *Error) Error() string {
@@ -61,17 +63,9 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
-// WithPrefix 给失败原因加个阶段前缀（探测一、探测二、取模型 id），
-// 免得 Event 里只看到「响应超时」不知道是哪一步。
-func WithPrefix(e *Error, prefix string) *Error {
-	wrapped := *e
-	wrapped.Msg = prefix + e.Msg
-	return &wrapped
-}
-
-// Classify 把 HTTP 层的错误分到降级计数认得的三类里（详细设计 5.2）：
-//   - 连接建立失败 / 被拒 / DNS / TLS，以及连接中途断掉 -> 传输层失败，进降级计数；
-//   - 响应超时 -> 只加失败计数；
+// Classify 把 HTTP 层的错误分成调用方需要区分的几类：
+//   - 连接建立失败 / 被拒 / DNS / TLS，以及连接中途断掉 -> 传输层失败；
+//   - 响应超时 -> 超时；
 //   - 父上下文取消 -> 什么都不算。
 func Classify(ctx context.Context, err error) *Error {
 	if ctx.Err() != nil {
@@ -79,7 +73,7 @@ func Classify(ctx context.Context, err error) *Error {
 	}
 
 	// dial 阶段的错误都算连接建立失败，包括 dial timeout：那不是「响应慢」，
-	// 是根本没连上。详细设计 5.2 把连接建立失败归到传输层。
+	// 是根本没连上。连接建立失败属于传输层。
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && opErr.Op == "dial" {
 		return &Error{Kind: ErrTransport, Msg: "连接建立失败", Err: err}

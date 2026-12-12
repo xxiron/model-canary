@@ -1,4 +1,4 @@
 ## Append samples of your project ##
 resources:
-- modelcanary_v1alpha1_modelcanary.yaml
+- modelcutover_v1alpha1_modelcutover.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

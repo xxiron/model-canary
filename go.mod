@@ -1,4 +1,4 @@
-module github.com/xxiron/model-canary
+module github.com/xxiron/model-cutover
 
 go 1.26.0
 

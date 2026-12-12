@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
   生成 deepcopy、CRD 和 RBAC 清单（`make manifests generate` 在 Windows 上的等价物）。
@@ -47,7 +47,11 @@ if (-not (Test-Path (Join-Path $ProjectDir "go.mod"))) {
 $cgCmd = Get-Command controller-gen -ErrorAction SilentlyContinue
 if (-not $cgCmd) {
     Write-Err2 "controller-gen not on PATH"
-    Write-Host "  install: go install sigs.k8s.io/controller-tools/cmd/controller-gen@v0.22.0"
+    Write-Host "  仓库自带的 bin/controller-gen-v0.22.0 是 Linux 可执行文件，请在 WSL 里跑：" -ForegroundColor Yellow
+    Write-Host "    cd /mnt/d/ai-infra/model-cutover/skeleton" -ForegroundColor Yellow
+    Write-Host "    ./bin/controller-gen-v0.22.0 object:headerFile=hack/boilerplate.go.txt,year=<year> paths=./..." -ForegroundColor Yellow
+    Write-Host "    ./bin/controller-gen-v0.22.0 rbac:roleName=manager-role crd webhook paths=./... \\" -ForegroundColor Yellow
+    Write-Host "      output:crd:artifacts:config=config/crd/bases output:rbac:artifacts:config=config/rbac" -ForegroundColor Yellow
     exit 1
 }
 Write-Ok "controller-gen: $($cgCmd.Source)"

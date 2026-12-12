@@ -72,38 +72,10 @@ test: manifests generate fmt vet envtest ## Run tests.
 	@# 用本仓的 fetch-envtest.sh 而不是 setup-envtest 的 release tarball：
 	@# 后者在国内常被限速（实测 10 分钟无进展），前者直连 dl.k8s.io + GitHub。
 	@bash ./hack/bash/fetch-envtest.sh $(ENVTEST_K8S_VERSION)
-	KUBEBUILDER_ASSETS="$(shell bash ./hack/bash/fetch-envtest.sh $(ENVTEST_K8S_VERSION) >/dev/null && echo "$(pwd)/$(LOCALBIN)/k8s/v$(ENVTEST_K8S_VERSION)")" go test $(RACE) $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+	KUBEBUILDER_ASSETS="$(shell bash ./hack/bash/fetch-envtest.sh $(ENVTEST_K8S_VERSION) >/dev/null && echo "$(pwd)/$(LOCALBIN)/k8s/v$(ENVTEST_K8S_VERSION)")" go test $(RACE) $$(go list ./...) -coverprofile cover.out
 
-# TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
-# The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
-# kubectl kuberc is disabled by default for test isolation; enable with:
-# - KUBECTL_KUBERC=true
-# CertManager is installed by default; skip with:
-# - CERT_MANAGER_INSTALL_SKIP=true
-KIND_CLUSTER ?= model-canary-test-e2e
-
-.PHONY: setup-test-e2e
-setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
-	@command -v $(KIND) >/dev/null 2>&1 || { \
-		echo "Kind is not installed. Please install Kind manually."; \
-		exit 1; \
-	}
-	@case "$$($(KIND) get clusters)" in \
-		*"$(KIND_CLUSTER)"*) \
-			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
-		*) \
-			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
-	esac
-
-.PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
-	$(MAKE) cleanup-test-e2e
-
-.PHONY: cleanup-test-e2e
-cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
-	@$(KIND) delete cluster --name $(KIND_CLUSTER)
+# 集群级 e2e 不在本仓库：简化方案要求真实 GPU 行为在专用集群按 9.4 的场景验证，
+# 不提供可在此仓库直接跑的 Kind 套件。
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
@@ -151,10 +123,10 @@ PLATFORMS ?= linux/arm64,linux/amd64,linux/s390x,linux/ppc64le
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
 	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
-	- $(CONTAINER_TOOL) buildx create --name model-canary-builder
-	$(CONTAINER_TOOL) buildx use model-canary-builder
+	- $(CONTAINER_TOOL) buildx create --name model-cutover-builder
+	$(CONTAINER_TOOL) buildx use model-cutover-builder
 	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --tag ${IMG} -f Dockerfile.cross .
-	- $(CONTAINER_TOOL) buildx rm model-canary-builder
+	- $(CONTAINER_TOOL) buildx rm model-cutover-builder
 	rm Dockerfile.cross
 
 .PHONY: build-installer

@@ -18,15 +18,15 @@ package controller
 
 import (
 	"context"
-	"maps"
+	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	karuntime "k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/record"
@@ -35,141 +35,148 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	modelcanaryv1alpha1 "github.com/xxiron/model-canary/api/v1alpha1"
-	"github.com/xxiron/model-canary/internal/analyze"
-	"github.com/xxiron/model-canary/internal/capacity"
-	"github.com/xxiron/model-canary/internal/clock"
-	"github.com/xxiron/model-canary/internal/pod"
-	"github.com/xxiron/model-canary/internal/probe"
-	"github.com/xxiron/model-canary/internal/traffic"
+	"github.com/xxiron/model-cutover/api/v1alpha1"
+	"github.com/xxiron/model-cutover/internal/accept"
+	"github.com/xxiron/model-cutover/internal/clock"
+	"github.com/xxiron/model-cutover/internal/traffic"
+	"github.com/xxiron/model-cutover/internal/workload"
 )
 
-// 这个套件跑 envtest：一个真实的 apiserver + etcd，没有 kubelet、没有 CNI。
-// 详细设计第 10 节的两条前提在这里落地：
-//   - Pod 的 IP、ready condition、EndpointSlice 由测试自己 patch，控制器看到的现场靠测试造；
-//   - 探测和采样换成 stub，时间换成可快进的假时钟。
+// 这个套件跑 envtest：真实的 apiserver + etcd，没有 kubelet、没有 CNI、没有控制器。
+// 所以 Deployment 的 status 与 Pod 的 ready 需要测试自己模拟；
+// 验收换成 stub，时间换成可快进的假时钟。
 //
-// 注意：envtest 只能跑在 Linux/macOS。Windows 上 controller-runtime v0.25.0 的
-// pkg/internal/testing/process 有构建错误（signalProcess 重复声明），`go vet` / `go test`
-// 在 Windows 会直接失败。所以本套件要在 WSL 或 Linux CI 里跑，见 hack/ps1/test.ps1。
+// envtest 在 Windows 上编译不过（controller-runtime 上游问题），测试统一在 WSL 里跑。
 
 var (
-	ctx       context.Context
-	cancel    context.CancelFunc
-	testEnv   *envtest.Environment
-	cfg       *rest.Config
-	k8sClient client.Client
-	testClock *clock.Fake
+	testContext     context.Context
+	cancelTest      context.CancelFunc
+	testEnvironment *envtest.Environment
+	testConfig      *rest.Config
+	k8sClient       client.Client
 )
 
+// TestControllers 启动 Ginkgo 套件。
 func TestControllers(t *testing.T) {
 	RegisterFailHandler(Fail)
-
 	RunSpecs(t, "Controller Suite")
 }
 
 var _ = BeforeSuite(func() {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	testContext, cancelTest = context.WithCancel(context.Background())
 
-	ctx, cancel = context.WithCancel(context.TODO())
-
-	testClock = clock.NewFake(NovFixedClock())
-
-	By("bootstrapping test environment")
-	testEnv = &envtest.Environment{
+	By("启动 envtest 环境")
+	testEnvironment = &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join(repoRoot(), "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 	}
-
 	if dir := findEnvTestBinaryDir(); dir != "" {
-		testEnv.BinaryAssetsDirectory = dir
+		testEnvironment.BinaryAssetsDirectory = dir
 	}
 
 	var err error
-	cfg, err = testEnv.Start()
+	testConfig, err = testEnvironment.Start()
 	Expect(err).NotTo(HaveOccurred())
-	Expect(cfg).NotTo(BeNil())
+	Expect(testConfig).NotTo(BeNil())
 
-	k8sClient, err = client.New(cfg, client.Options{Scheme: NewTestScheme()})
+	k8sClient, err = client.New(testConfig, client.Options{Scheme: newTestScheme()})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 })
 
 var _ = AfterSuite(func() {
-	By("tearing down the test environment")
-	cancel()
-	Expect(testEnv.Stop()).To(Succeed())
+	By("关闭 envtest 环境")
+	cancelTest()
+	Expect(testEnvironment.Stop()).To(Succeed())
 })
 
-// NewTestScheme 注册 client-go 内置类型和本项目 API。
-func NewTestScheme() *runtime.Scheme {
-	s := runtime.NewScheme()
-	utilRuntimeMust(clientgoscheme.AddToScheme(s))
-	utilRuntimeMust(modelcanaryv1alpha1.AddToScheme(s))
-	return s
+// newTestScheme 注册 client-go 内置类型与本项目 API。
+func newTestScheme() *karuntime.Scheme {
+	scheme := karuntime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+	return scheme
 }
 
-// NewTestReconciler 组装一个用 stub 探测、stub 采样、假时钟的 Reconciler。
-// 写阶段用例时直接用它，不要用生产实现。
+// repoRoot 返回仓库根目录（cmd/、api/、internal/ 所在的那一层）。
 //
-// 注意：Events / Pods / Traffic 也必须注入。阶段实现里每一次 phase 迁移都走
-// Reconciler.transition，它要发 Event；PodManager 与 TrafficManager 的 Namespace 是
-// 每个 CR 单独设的，但 Client 必须非 nil，否则一进 Preflight 就 panic。
-func NewTestReconciler(scheme *runtime.Scheme, c client.Client, clk clock.Clock) *Reconciler {
-	r := &Reconciler{
-		Client:   c,
-		Scheme:   scheme,
-		Clock:    clk,
-		Status:   &StatusStore{Client: c},
-		Events:   NewEventRecorder(record.NewFakeRecorder(64), clk.Now),
-		Capacity: capacity.CapacityPlanner{},
-		Pods:     &pod.Manager{Client: c, Now: clk.Now},
-		Traffic:  &traffic.Manager{Client: c, Now: clk.Now},
-		Prober:   stubProber{ready: true},
-		Analyzer: stubAnalyzer{pass: true},
+// 用 runtime.Caller 而不是工作目录推导：不同 Go 版本与 IDE 下的工作目录不一致。
+func repoRoot() string {
+	_, file, _, ok := goruntime.Caller(0)
+	if !ok {
+		return ""
 	}
-	// 与 NewReconciler 保持一致：status 写的指标从 StatusStore 回调接回来。
-	r.Status.OnWrite = r.observeStatusWrite
-	return r
+	// 本文件在 <root>/internal/controller/suite_test.go
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }
 
-// stubProber 直接返回预设结论，不发 HTTP（详细设计第 10 节）。
-type stubProber struct {
-	ready bool
-}
-
-// 断言 stub 满足接口。
-var _ probe.Prober = stubProber{}
-
-func (s stubProber) ProbeAll(_ context.Context, pods []*corev1.Pod, _ modelcanaryv1alpha1.ModelCanarySpec, state map[string]modelcanaryv1alpha1.ProbeState) (probe.ProbeAllResult, error) {
-	out := probe.ProbeAllResult{States: map[string]modelcanaryv1alpha1.ProbeState{}}
-	for _, p := range pods {
-		out.Results = append(out.Results, probe.ProbeResult{
-			PodName: p.Name,
-			PodUID:  string(p.UID),
-			Ready:   s.ready,
-		})
+// findEnvTestBinaryDir 返回 envtest 二进制目录（含 etcd / kube-apiserver / kubectl）。
+//
+// 查找顺序：KUBEBUILDER_ASSETS 环境变量，然后 <repo>/bin/k8s/<version>/。
+func findEnvTestBinaryDir() string {
+	if value := os.Getenv("KUBEBUILDER_ASSETS"); value != "" {
+		return value
 	}
-	maps.Copy(out.States, state)
-	return out, nil
+
+	root := repoRoot()
+	if root == "" {
+		return ""
+	}
+	base := filepath.Join(root, "bin", "k8s")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		logf.Log.Info("envtest binaries not found",
+			"path", base,
+			"hint", "run hack/bash/fetch-envtest.sh or set KUBEBUILDER_ASSETS")
+		return ""
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(base, entry.Name())
+		if hasAll(dir, "etcd", "kube-apiserver", "kubectl") {
+			return dir
+		}
+	}
+	return ""
 }
 
-// stubAnalyzer 直接返回预设结论。
-type stubAnalyzer struct {
-	pass bool
+// hasAll 判断目录下是否三个二进制都在。
+func hasAll(dir string, names ...string) bool {
+	for _, name := range names {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
-var _ analyze.Analyzer = stubAnalyzer{}
+// newTestReconciler 组装一个使用 stub 验收与假时钟的 Reconciler。
+func newTestReconciler(apiClient client.Client, injectedClock clock.Clock, verifier accept.Verifier) *Reconciler {
+	workloadManager := &workload.Manager{Client: apiClient}
+	trafficManager := &traffic.Manager{Client: apiClient, Now: injectedClock.Now}
+	statusStore := &StatusStore{Client: apiClient}
 
-func (s stubAnalyzer) SampleWithTarget(_ context.Context, _ []*corev1.Pod, _ analyze.Target, _ []modelcanaryv1alpha1.MetricRule) analyze.Sample {
-	return analyze.Sample{Collected: true}
+	return &Reconciler{
+		Status:   statusStore,
+		Events:   &EventRecorder{Recorder: record.NewFakeRecorder(64)},
+		Observer: NewObserver(apiClient, workloadManager, trafficManager, verifier, injectedClock),
+		Applier:  &Applier{Workloads: workloadManager, Traffic: trafficManager},
+		Metrics:  &Metrics{},
+	}
 }
 
-func (s stubAnalyzer) Judge(_ analyze.Sample, _ []modelcanaryv1alpha1.MetricRule) analyze.Verdict {
-	return analyze.Verdict{Pass: s.pass}
+// stubVerifier 直接返回预设结论，不发 HTTP。
+type stubVerifier struct {
+	verdict accept.Verdict
 }
 
-// NovFixedClock 是所有用例的固定起点，避免用 time.Now 造成不稳定。
-func NovFixedClock() time.Time {
-	return time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)
+// Verify 实现 accept.Verifier。
+func (s stubVerifier) Verify(context.Context, accept.Target, accept.Config) accept.Verdict {
+	if s.verdict.Accepted || s.verdict.Failure != "" {
+		return s.verdict
+	}
+	return accept.Verdict{Accepted: true}
 }

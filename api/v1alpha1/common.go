@@ -16,194 +16,158 @@ limitations under the License.
 
 package v1alpha1
 
-// 本文件的取值集合是**闭集**，所有值都必须与设计文档一致，不许自造：
-//   Phase 取值     -> 详细设计 3.1 / 12.8
-//   Reason* 取值  -> 详细设计 9.2
-//   Condition*  -> 详细设计 12.4
-//   Label/Annotation -> 详细设计 2.3
-//   Default*        -> 详细设计 2.2（CRD schema 默认值的唯一来源）
+// 本文件的取值集合是**闭集**，与《model rollout》简化方案一致，不许自造：
+//   Phase / Reason / Condition  -> 3.2 展示层与 9.5 可观测性
+//   Label / Annotation          -> 4.1 对象与归属、4.3 四类标识
+//   Default*                    -> 4.4 最小配置（CRD schema 默认值的唯一来源）
 
-// Phase 是 ModelCanary 的阶段，共 12 个，取值集合见详细设计 3.1、3.2。
+// Phase 是展示用阶段，只由展示函数生成，不用来驱动业务分支（简化方案 3.2）。
 type Phase string
 
 const (
-	PhaseIdle         Phase = "Idle"
-	PhasePreflight    Phase = "Preflight"
-	PhaseScaleIn      Phase = "ScaleIn"
-	PhaseScaleOut     Phase = "ScaleOut"
-	PhaseWarming      Phase = "Warming"
-	PhaseTrafficShift Phase = "TrafficShift"
-	PhaseAnalysis     Phase = "Analysis"
-	PhaseRollingBack  Phase = "RollingBack"
-	PhaseRebuilding   Phase = "Rebuilding"
-	PhasePromoted     Phase = "Promoted"
-	PhaseRolledBack   Phase = "RolledBack"
-	PhaseFailed       Phase = "Failed"
+	// PhaseUpdating 表示有一次发布正在进行。
+	PhaseUpdating Phase = "Updating"
+	// PhaseRecovering 表示发布已失败，正在按固定基线做一次有界恢复。
+	PhaseRecovering Phase = "Recovering"
+	// PhaseReady 表示没有进行中的操作，稳定版本与期望内容一致。
+	PhaseReady Phase = "Ready"
+	// PhaseBlocked 表示现场不满足继续操作的条件（归属漂移、失败内容阻断、恢复或清理受阻）。
+	PhaseBlocked Phase = "Blocked"
 )
 
-// IsTerminal 返回该阶段是否属于终态（详细设计 3.3：Idle、Promoted、RolledBack、Failed 豁免超时判定）。
-func (p Phase) IsTerminal() bool {
-	switch p {
-	case PhaseIdle, PhasePromoted, PhaseRolledBack, PhaseFailed:
-		return true
-	default:
-		return false
+// UpdateStrategy 是本次更新方式（简化方案 6.2、6.3）。
+type UpdateStrategy string
+
+const (
+	// UpdateStrategySurge 保留完整旧版，候选全部通过验收后切流（默认）。
+	UpdateStrategySurge UpdateStrategy = "Surge"
+	// UpdateStrategyScaleInFirst 先停旧再起新，用户显式接受停机。
+	UpdateStrategyScaleInFirst UpdateStrategy = "ScaleInFirst"
+)
+
+// GPUMode 是 GPU 资源模式（简化方案 7.2）。实际请求量仍放在模板里。
+type GPUMode string
+
+const (
+	// GPUModeExclusive 独占整卡。
+	GPUModeExclusive GPUMode = "Exclusive"
+	// GPUModeMIG 使用外部配置好的 MIG 分区。
+	GPUModeMIG GPUMode = "MIG"
+	// GPUModeShared 使用外部共享后端（含 time-slicing）。
+	GPUModeShared GPUMode = "Shared"
+)
+
+// OperationResult 是一次操作的最终结果（简化方案 6.5）。只有这三种。
+type OperationResult string
+
+const (
+	// ResultSucceeded 表示新版已提交为 stable。
+	ResultSucceeded OperationResult = "Succeeded"
+	// ResultRolledBack 表示失败目标已完整恢复基线。
+	ResultRolledBack OperationResult = "RolledBack"
+	// ResultFailed 表示无基线或恢复未完成。
+	ResultFailed OperationResult = "Failed"
+)
+
+// Reason 是阶段原因与 Event reason 的闭集（简化方案 9.5）。
+const (
+	ReasonFirstDeploy          = "FirstDeploy"
+	ReasonAccepted             = "Accepted"
+	ReasonCandidateCreated     = "CandidateCreated"
+	ReasonWaitingForCandidate  = "WaitingForCandidate"
+	ReasonStoppingBaseline     = "StoppingBaseline"
+	ReasonWaitingForAcceptance = "WaitingForAcceptance"
+	ReasonAcceptanceFailed     = "AcceptanceFailed"
+	ReasonServiceSwitched      = "ServiceSwitched"
+	ReasonWaitingForEndpoints  = "WaitingForEndpoints"
+	ReasonCommitted            = "Committed"
+	ReasonRolloutTimedOut      = "RolloutTimedOut"
+	ReasonRecoveryStarted      = "RecoveryStarted"
+	ReasonRecoverySucceeded    = "RecoverySucceeded"
+	ReasonRecoveryBlocked      = "RecoveryBlocked"
+	ReasonRecoveryTimedOut     = "RecoveryTimedOut"
+	ReasonRolloutFailed        = "RolloutFailed"
+	ReasonNoBaseline           = "NoBaseline"
+	ReasonRetryBlocked         = "RetryBlocked"
+	ReasonCleanupDone          = "CleanupDone"
+	ReasonCleanupBlocked       = "CleanupBlocked"
+	ReasonResidualResources    = "ResidualResources"
+	ReasonOwnershipDrift       = "OwnershipDrift"
+	ReasonContentDrift         = "ContentDrift"
+	ReasonReplicasAligned      = "ReplicasAligned"
+	ReasonUpToDate             = "UpToDate"
+	ReasonReplicasPending      = "ReplicasPending"
+	ReasonInvalidConfiguration = "InvalidConfiguration"
+)
+
+// Condition 类型见简化方案 9.5：分别展示入口可用性、发布结果、恢复受阻和残留资源。
+const (
+	// ConditionAvailable 表示稳定入口当前有可接流的端点。
+	ConditionAvailable = "Available"
+	// ConditionRolloutSucceeded 表示最近一次发布的结果。
+	ConditionRolloutSucceeded = "RolloutSucceeded"
+	// ConditionRecoveryBlocked 表示恢复受阻。
+	ConditionRecoveryBlocked = "RecoveryBlocked"
+	// ConditionCleanupBlocked 表示残留资源清理受阻。
+	ConditionCleanupBlocked = "CleanupBlocked"
+)
+
+// 标签与注解（简化方案 4.1、4.3）。revision 短哈希只用于展示，
+// 相等性判断一律比完整 digest 或 release。
+const (
+	LabelName     = "model-cutover/name"
+	LabelRevision = "model-cutover/revision"
+	LabelRelease  = "model-cutover/release"
+
+	AnnotationRevisionDigest = "model-cutover/revision-digest"
+	AnnotationTemplateHash   = "model-cutover/template-hash"
+	AnnotationOperationID    = "model-cutover/operation-id"
+	// AnnotationRuntimeConfig 与 AnnotationGPUConfig 是规范化模板元数据：
+	// runtime、认证引用、GPU 模式与后端都进模板哈希，因此改它们会产生新的 release（简化方案 4.3）。
+	AnnotationRuntimeConfig = "model-cutover/runtime-config"
+	AnnotationGPUConfig     = "model-cutover/gpu-config"
+)
+
+// ServingPortName 是模板与 Service 共用的命名端口（简化方案 4.4、8）。
+//
+// Service 的 targetPort 固定写这个名称而不是数字：各版本运行端口可以不同，
+// 稳定地址不随端口变化，命名端口是唯一能把两者解耦的写法。
+const ServingPortName = "http"
+
+// ReleaseSelector 返回选中某个 release 的标签选择器。
+//
+// Service 的 selector 与 Deployment 的 pod 选择器必须完全一致，否则「切流」之后
+// 端点会落空；放在 API 包里就是为了两边只有一份定义。
+func ReleaseSelector(crName, release string) map[string]string {
+	return map[string]string{
+		LabelName:    crName,
+		LabelRelease: release,
 	}
 }
 
-// IsRollback 返回该阶段是否属于回滚中的两阶段（详细设计 3.2：回滚两阶段拒绝 spec 变更、不刷新基准）。
-func (p Phase) IsRollback() bool {
-	return p == PhaseRollingBack || p == PhaseRebuilding
-}
-
-// 异常 reason 枚举，见详细设计 9.2。阶段名（Promoted、RolledBack 等）不进这张表，但它们是
-// phaseReason 的合法取值，成功迁移时直接取阶段名。
-const (
-	ReasonCapacityInsufficient = "CapacityInsufficient"
-	ReasonNodeCapacityUnknown  = "NodeCapacityUnknown"
-	ReasonImagePullFailed      = "ImagePullFailed"
-	ReasonWeightLoadFailed     = "WeightLoadFailed"
-	ReasonReadinessTimeout     = "ReadinessTimeout"
-	ReasonWarmupFailed         = "WarmupFailed"
-	ReasonAnalysisFailed       = "AnalysisFailed"
-	// ReasonAnalysisInconclusive：观察期到期但有效采样点不够，无法下结论。
-	// 它不是失败：证据不足不判失败（方案 2 节），处置是放行 + 告警 + 允许人工回滚。
-	ReasonAnalysisInconclusive = "AnalysisInconclusive"
-	ReasonPropagationTimeout   = "PropagationTimeout"
-	ReasonProbeUnreachable     = "ProbeUnreachable"
-	ReasonRevisionCollision    = "RevisionCollision"
-	ReasonPendingTooLong       = "PendingTooLong"
-	ReasonTimeout              = "Timeout"
-	ReasonSpecConflict         = "SpecConflict"
-	ReasonServiceConflict      = "ServiceConflict"
-	ReasonRebuildExhausted     = "RebuildExhausted"
-	ReasonSelectorSelfHealed   = "SelectorSelfHealed"
-	ReasonCrashLoopBackOff     = "CrashLoopBackOff"
-	ReasonContainerOOM         = "ContainerOOM"
-	ReasonNoAvailableReplica   = "NoAvailableReplica"
-	ReasonRollbackBlocked      = "RollbackBlocked"
-	ReasonAborted              = "Aborted"
-	// ReasonAuthSecretChanged：回滚要用的凭据已经和发布时不一样了。
-	// 继续回滚会拿一套不同的凭据发布，而且没有任何迹象，所以明确失败让人先恢复凭据。
-	ReasonAuthSecretChanged = "AuthSecretChanged"
-)
-
-// Condition 类型只有三个，见详细设计 12.4。不自造。
-const (
-	ConditionCapacityAvailable = "CapacityAvailable"
-	ConditionServiceReady      = "ServiceReady"
-	ConditionDegraded          = "Degraded"
-)
-
-// Degraded 的 reason 闭集，见详细设计 12.4。前五项与 9.2 的 Event reason 同名。
-const (
-	ReasonReplicaShortfall = "ReplicaShortfall"
-	ReasonRetryExhausted   = "RetryExhausted"
-	ReasonApiError         = "ApiError"
-)
-
-// Condition 的 status 取值。
-const (
-	ConditionTrue    = "True"
-	ConditionFalse   = "False"
-	ConditionUnknown = "Unknown"
-)
-
-// 标签与注解，见详细设计 2.3。Pod 上写 name/revision/release 三个标签，
-// revision-full/template-hash/memory-bytes 写注解；CR 上只用 retry 注解。
-const (
-	LabelName     = "model-canary/name"
-	LabelRevision = "model-canary/revision"
-	LabelRelease  = "model-canary/release"
-
-	AnnotationRevisionFull = "model-canary/revision-full"
-	AnnotationTemplateHash = "model-canary/template-hash"
-	AnnotationMemoryBytes  = "model-canary/memory-bytes"
-	AnnotationRetry        = "model-canary/retry"
-
-	// LabelNodeGPUMemoryBytes 是节点上的显存标签，容量计算的唯一显存来源（详细设计 5.1）。
-	LabelNodeGPUMemoryBytes = "model-canary/gpu-memory-bytes"
-)
-
-// ProbePassedCondition 是注入 Pod readinessGates 的条件名，写死成常量（详细设计 2.2）。
-const ProbePassedCondition = "model-canary/ProbePassed"
-
-// Finalizer 由控制器自己加和摘（详细设计 4.1）。
-const Finalizer = "model-canary.io/finalizer"
-
-// 容器端口与 GPU 资源名，webhook 校验与 PodManager 都要用。
+// ResourceNvidiaGPU 是整卡与 MIG 使用的扩展资源名。
 const ResourceNvidiaGPU = "nvidia.com/gpu"
 
-// readinessPath 的合法取值（详细设计 2.2、8.3），只允许这两个。
+// 协议取值（简化方案 4.4）。运行时只支持 OpenAI 兼容。
 const (
-	ReadinessPathChatCompletions = "/v1/chat/completions"
-	ReadinessPathCompletions     = "/v1/completions"
+	ProtocolOpenAI = "openai"
+	// AuthTokenKey 是 authSecretRef 指向的 Secret 里承载 token 的键。
+	AuthTokenKey = "token"
 )
 
-// 枚举取值（详细设计 2.2）。
+// 推理路径只允许这两个，webhook 与探测共用（简化方案 4.4）。
 const (
-	CapacityPolicyFail         = "fail"
-	CapacityPolicyScaleInFirst = "scale-in-first"
-
-	ConflictPolicyAbort  = "abort"
-	ConflictPolicyReject = "reject"
-
-	UnitMillisecond = "ms"
-	UnitSecond      = "s"
+	InferencePathChatCompletions = "/v1/chat/completions"
+	InferencePathCompletions     = "/v1/completions"
 )
 
-// 默认值，见详细设计 2.2。CRD schema 的 default 标记指向这些常量，
-// 不要在 webhook 里再做一遍 defaulting。
+// 默认值（简化方案 4.4）。CRD schema 的 default 指向这些常量。
 const (
-	DefaultReplicas                int32 = 1
-	DefaultRollbackReplicas        int32 = 1
-	DefaultServicePort             int32 = 8000
-	DefaultProgressDeadlineSeconds int32 = 600
-	DefaultRolloutTimeoutSeconds   int32 = 3600
-	DefaultDeployDeadlineSeconds   int32 = 1800
-	DefaultPendingTimeoutSeconds   int32 = 60
-	DefaultNotReadyTimeoutSeconds  int32 = 300
-	DefaultLoadTimeoutSeconds      int32 = 1200
-	// DefaultProbeInitialDelaySeconds 是「容器启动后多久开始探测」的默认值。
-	//
-	// 取 30 秒，语义对标 k8s 的 initialDelaySeconds。它只决定什么时候开始看，
-	// 所以宁小勿大：探早了只是浪费几次请求，探晚了一天都在瞎等。
-	// 和 loadTimeoutSeconds（1200）方向相反，两个参数分工见 modelcanary_types.go。
-	DefaultProbeInitialDelaySeconds int32 = 30
-	DefaultMaxRebuildAttempts       int32 = 5
-	DefaultReadinessTTFTMillis      int32 = 2000
-	DefaultTrafficShiftDelaySeconds int32 = 10
-	DefaultWarmupCount              int32 = 20
-	DefaultFailedTTLSeconds         int32 = 3600
-	DefaultAnalysisDurationSeconds  int32 = 300
-	DefaultAnalysisFailureThreshold int32 = 3
-	DefaultAnalysisMetricName             = "vllm:time_to_first_token_seconds"
-	DefaultAnalysisMetricUnit             = UnitMillisecond
-	DefaultAnalysisMetricThreshold  int64 = 2000
-	DefaultAnalysisMetricQuantile   int32 = 95
-
-	// MinAnalysisDurationSeconds 是 analysis.duration 的下限（详细设计 8.3：小于 90 秒要拒）。
-	MinAnalysisDurationSeconds int32 = 90
-	// DeployDeadlineOverheadSeconds 是 deployDeadlineSeconds 相对 loadTimeoutSeconds 的余量（详细设计 8.3）。
-	DeployDeadlineOverheadSeconds int32 = 300
-	// MaxProbeConcurrency 是 Pod 之间探测/预热的并发上限（详细设计 5.2）。
-	MaxProbeConcurrency = 4
-	// MaxRevisionHistory 是 status.revisionHistory 保留条数（详细设计 12.7：超过 5 条丢最早）。
-	MaxRevisionHistory = 5
-	// DefaultSteadyStateIntervalSeconds 是稳态巡检间隔（详细设计 12.6）。
-	DefaultSteadyStateIntervalSeconds = 30
-	// DefaultProbeRetryIntervalSeconds 是探测失败后的重试间隔（详细设计 8.2）。
-	DefaultProbeRetryIntervalSeconds = 5
-	// DefaultAnalysisSampleIntervalSeconds 是观察期采样间隔（详细设计 5.3:每 10 秒采一次）。
-	DefaultAnalysisSampleIntervalSeconds = 10
-	// DefaultWarmupWaveIntervalSeconds 是预热波次间隔（详细设计 5.2：发完 RequeueAfter 3 秒）。
-	DefaultWarmupWaveIntervalSeconds = 3
+	DefaultReplicas           int32 = 1
+	DefaultServicePort        int32 = 8000
+	DefaultRuntimePort        int32 = 8000
+	DefaultRolloutSeconds     int32 = 1800
+	DefaultRecoverySeconds    int32 = 900
+	DefaultCleanupSeconds     int32 = 300
+	DefaultPropagationSeconds int32 = 10
 )
-
-// DefaultWarmupPrompts 是内置的三条通用 prompt（详细设计 2.2）。
-// 在 chat 路径上包成 user message，在 completions 路径上直接作 prompt。
-var DefaultWarmupPrompts = []string{
-	"Say hello in one short sentence.",
-	"List three colors.",
-	"Summarize the concept of a GPU in one sentence.",
-}

@@ -17,7 +17,6 @@ limitations under the License.
 package protocol
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -28,14 +27,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-cutover/api/v1alpha1"
 )
 
 // BuildBody 的两条路径字段名不一样，这是 OpenAI 兼容协议里最容易写错的地方：
 // chat 用 messages，completions 用 prompt。两条都要覆盖。
 func TestBuildBodyUsesPathSpecificField(t *testing.T) {
 	chat, err := BuildBody(Request{
-		Path:      v1alpha1.ReadinessPathChatCompletions,
+		Path:      v1alpha1.InferencePathChatCompletions,
 		Model:     "qwen2.5-0.5b",
 		Prompt:    "hi",
 		MaxTokens: 1,
@@ -61,7 +60,7 @@ func TestBuildBodyUsesPathSpecificField(t *testing.T) {
 	}
 
 	comp, err := BuildBody(Request{
-		Path:      v1alpha1.ReadinessPathCompletions,
+		Path:      v1alpha1.InferencePathCompletions,
 		Model:     "qwen2.5-0.5b",
 		Prompt:    "hi",
 		MaxTokens: 1,
@@ -91,43 +90,43 @@ func TestHasTokenAcceptsEveryTokenShape(t *testing.T) {
 	}{
 		{
 			name: "chat 的 message.content",
-			path: v1alpha1.ReadinessPathChatCompletions,
+			path: v1alpha1.InferencePathChatCompletions,
 			body: `{"choices":[{"message":{"content":"ok"}}]}`,
 			want: true,
 		},
 		{
 			name: "推理模型的 reasoning_content 也算",
-			path: v1alpha1.ReadinessPathChatCompletions,
+			path: v1alpha1.InferencePathChatCompletions,
 			body: `{"choices":[{"message":{"reasoning_content":"thinking"}}]}`,
 			want: true,
 		},
 		{
 			name: "completions 的 text",
-			path: v1alpha1.ReadinessPathCompletions,
+			path: v1alpha1.InferencePathCompletions,
 			body: `{"choices":[{"text":"ok"}]}`,
 			want: true,
 		},
 		{
 			name: "内容为空但 usage 记了 token",
-			path: v1alpha1.ReadinessPathChatCompletions,
+			path: v1alpha1.InferencePathChatCompletions,
 			body: `{"choices":[{"message":{"content":""}}],"usage":{"completion_tokens":1}}`,
 			want: true,
 		},
 		{
 			name: "choices 为空",
-			path: v1alpha1.ReadinessPathChatCompletions,
+			path: v1alpha1.InferencePathChatCompletions,
 			body: `{"choices":[]}`,
 			want: false,
 		},
 		{
 			name: "内容为空白串",
-			path: v1alpha1.ReadinessPathCompletions,
+			path: v1alpha1.InferencePathCompletions,
 			body: `{"choices":[{"text":"   "}]}`,
 			want: false,
 		},
 		{
 			name: "不是 JSON",
-			path: v1alpha1.ReadinessPathChatCompletions,
+			path: v1alpha1.InferencePathChatCompletions,
 			body: `<html>502</html>`,
 			want: false,
 		},
@@ -204,7 +203,7 @@ func TestCompletionUsesInjectedClockForTTFT(t *testing.T) {
 	}
 
 	body, ttft, perr := Completion(context.Background(), srv.Client(), srv.URL, Request{
-		Path:      v1alpha1.ReadinessPathChatCompletions,
+		Path:      v1alpha1.InferencePathChatCompletions,
 		Model:     "m1",
 		Prompt:    "hi",
 		MaxTokens: 1,
@@ -212,7 +211,7 @@ func TestCompletionUsesInjectedClockForTTFT(t *testing.T) {
 	if perr != nil {
 		t.Fatalf("请求失败: %v", perr)
 	}
-	if !HasToken(v1alpha1.ReadinessPathChatCompletions, body) {
+	if !HasToken(v1alpha1.InferencePathChatCompletions, body) {
 		t.Fatal("响应里应有 token")
 	}
 	if ttft != time.Millisecond {
@@ -220,7 +219,7 @@ func TestCompletionUsesInjectedClockForTTFT(t *testing.T) {
 	}
 }
 
-// 非 200 / 连接失败要分到对的类别上：只有传输层失败才进降级计数（详细设计 5.2）。
+// 非 200 / 连接失败要分到对的类别上，调用方据此区分不可达与鉴权失败。
 func TestCompletionClassifiesFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -228,7 +227,7 @@ func TestCompletionClassifiesFailures(t *testing.T) {
 	defer srv.Close()
 
 	_, _, perr := Completion(context.Background(), srv.Client(), srv.URL, Request{
-		Path:      v1alpha1.ReadinessPathChatCompletions,
+		Path:      v1alpha1.InferencePathChatCompletions,
 		Model:     "m1",
 		Prompt:    "hi",
 		MaxTokens: 1,
@@ -243,7 +242,7 @@ func TestCompletionClassifiesFailures(t *testing.T) {
 	closed.Close()
 
 	_, _, perr = Completion(context.Background(), http.DefaultClient, addr, Request{
-		Path: v1alpha1.ReadinessPathChatCompletions, Model: "m1", Prompt: "hi", MaxTokens: 1,
+		Path: v1alpha1.InferencePathChatCompletions, Model: "m1", Prompt: "hi", MaxTokens: 1,
 	}, time.Second, nil)
 	if perr == nil || perr.Kind != ErrTransport {
 		t.Fatalf("连不上应归为 ErrTransport，实际 %+v", perr)
@@ -253,16 +252,16 @@ func TestCompletionClassifiesFailures(t *testing.T) {
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, _, perr = Completion(cctx, srv.Client(), srv.URL, Request{
-		Path: v1alpha1.ReadinessPathChatCompletions, Model: "m1", Prompt: "hi", MaxTokens: 1,
+		Path: v1alpha1.InferencePathChatCompletions, Model: "m1", Prompt: "hi", MaxTokens: 1,
 	}, 2*time.Second, nil)
 	if perr == nil || perr.Kind != ErrCanceled {
 		t.Fatalf("取消应归为 ErrCanceled，实际 %+v", perr)
 	}
 }
 
-// 协议层的职责边界（方案 3.1）：只有本包可以出现 OpenAI 协议的字面量。
+// 协议层的职责边界（简化方案 6.4）：只有本包可以出现 OpenAI 协议的字面量。
 //
-// 这条断言是「适配层没被绕过」的机械化检查：probe / analyze / pod 里再出现
+// 这条断言是「适配层没被绕过」的机械化检查：accept / controller 里再出现
 // /v1/chat/completions 或 choices 解析，就说明有人又写了一份协议实现，
 // 下次改协议会有两处不一致。
 func TestOnlyProtocolPackageKnowsOpenAILiterals(t *testing.T) {
@@ -276,7 +275,7 @@ func TestOnlyProtocolPackageKnowsOpenAILiterals(t *testing.T) {
 		`"choices"`,
 		`"max_tokens"`,
 	}
-	siblings := []string{"probe", "analyze", "pod", "controller", "traffic", "capacity", "rollback", "webhook"}
+	siblings := []string{"accept", "controller", "traffic", "workload", "webhook", "identity"}
 
 	for _, pkg := range siblings {
 		dir := filepath.Join(root, pkg)
@@ -321,7 +320,7 @@ func TestAuthTokenGoesOnlyInHeader(t *testing.T) {
 	defer srv.Close()
 
 	req := Request{
-		Path:      v1alpha1.ReadinessPathChatCompletions,
+		Path:      v1alpha1.InferencePathChatCompletions,
 		Model:     "m1",
 		Prompt:    "hi",
 		MaxTokens: 1,
@@ -354,33 +353,5 @@ func TestAuthTokenGoesOnlyInHeader(t *testing.T) {
 	}
 	if gotAuth != "" {
 		t.Fatalf("空 token 时不该发 Authorization，实际 %q", gotAuth)
-	}
-}
-
-// ParseScrape 要能吃注释、空行和 exemplar，这些在 vLLM /metrics 里都有。
-func TestParseScrapeToleratesRealWorldLines(t *testing.T) {
-	raw := strings.Join([]string{
-		"# HELP vllm:num_requests_running Number of requests running.",
-		"# TYPE vllm:num_requests_running gauge",
-		"vllm:num_requests_running{model_name=\"m\"} 3",
-		"",
-		"vllm:time_to_first_token_seconds_bucket{le=\"0.1\"} 10",
-		"vllm:time_to_first_token_seconds_bucket{le=\"+Inf\"} 20",
-		"vllm:time_to_first_token_seconds_count 20",
-	}, "\n")
-
-	scraped, err := ParseScrape(bufio.NewReader(strings.NewReader(raw)))
-	if err != nil {
-		t.Fatalf("解析失败: %v", err)
-	}
-	if got := scraped.Gauges["vllm:num_requests_running"]; got != 3 {
-		t.Fatalf("gauge = %v，应为 3", got)
-	}
-	base := HistogramBase("vllm:time_to_first_token_seconds")
-	if got := scraped.Counts[base]; got != 20 {
-		t.Fatalf("count = %v，应为 20", got)
-	}
-	if got := scraped.Histograms[base][0.1]; got != 10 {
-		t.Fatalf("le=0.1 的 bucket = %v，应为 10", got)
 	}
 }

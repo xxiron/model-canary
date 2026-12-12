@@ -1,0 +1,539 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: modelcutovers.modelcutover.model-cutover.io
+spec:
+  group: modelcutover.model-cutover.io
+  names:
+    kind: ModelCutover
+    listKind: ModelCutoverList
+    plural: modelcutovers
+    shortNames:
+    - mc
+    singular: modelcutover
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.stable.target.release
+      name: Stable
+      type: string
+    - jsonPath: .spec.updateStrategy
+      name: Strategy
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: ModelCutover 是 ModelCutover 的 Schema。
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec 是用户声明的期望状态。
+            properties:
+              gpu:
+                description: GPU 声明资源模式与后端。实际资源申请量仍以模板为唯一来源。
+                properties:
+                  allowSharedRisk:
+                    description: |-
+                      AllowSharedRisk 表示显式接受共卡风险：仅对没有显存隔离的共享模式有意义，
+                      不等价于许可主动缩旧（简化方案 7.2）。
+                    type: boolean
+                  backend:
+                    description: |-
+                      Backend 是提供资源的后端标识（设备插件或调度后端名），例如 nvidia-device-plugin、hami。
+                      留空表示按集群默认设备插件处理。
+                    type: string
+                  mode:
+                    default: Exclusive
+                    description: Mode 是资源模式：Exclusive（整卡）、MIG（外部配置的分区）、Shared（外部共享后端）。
+                    enum:
+                    - Exclusive
+                    - MIG
+                    - Shared
+                    type: string
+                type: object
+              replicas:
+                default: 1
+                description: Replicas 是本服务的副本数，至少 1。
+                format: int32
+                minimum: 1
+                type: integer
+              retryToken:
+                description: |-
+                  RetryToken 是重试标识：只改它不会改变内容指纹，但会授权同一内容再尝试一次。
+                  同一失败内容只在该标识变化后才重新受理（简化方案 5.4）。
+                type: string
+              revision:
+                description: Revision 是权重/模型的不可变内容摘要（digest），必填，不接受可漂移的 tag。
+                type: string
+              runtime:
+                description: Runtime 是推理服务的协议层配置。
+                properties:
+                  authSecretRef:
+                    description: |-
+                      AuthSecretRef 是同一 namespace 下版本化 immutable Secret 的名字。
+                      只保存引用与对象身份，不保存 token 明文或摘要（简化方案 4.2）。
+                    type: string
+                  model:
+                    description: |-
+                      Model 是请求体的 model 字段。留空时从 GET /v1/models 唯一发现，
+                      发现多个即视为配置错误（简化方案 4.2）。
+                    type: string
+                  path:
+                    default: /v1/chat/completions
+                    description: Path 是真实生成验收使用的推理路径。
+                    enum:
+                    - /v1/chat/completions
+                    - /v1/completions
+                    type: string
+                  port:
+                    default: 8000
+                    description: Port 是容器内推理服务的监听端口，必须与模板里名为 http 的容器端口一致。
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  protocol:
+                    default: openai
+                    description: Protocol 是服务协议，本期只支持 openai。
+                    enum:
+                    - openai
+                    type: string
+                type: object
+              servicePort:
+                default: 8000
+                description: |-
+                  ServicePort 是稳定 Service 的对外端口，创建后不再改变。
+                  容器端口由 runtime.port 决定，两者通过命名端口 http 解耦。
+                format: int32
+                maximum: 65535
+                minimum: 1
+                type: integer
+              template:
+                description: |-
+                  Template 是 Pod 模板，必填。控制器只接管受管标签与注解，其余字段原样透传。
+
+                  用 RawExtension 而不是 corev1.PodTemplateSpec：后者会让整个内置 PodSpec schema
+                  展开进 CRD（近 2MB）。必填字段与探针由 validating webhook 校验。
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              timeBudget:
+                description: TimeBudget 是发布、恢复、清理三种时间预算，独立计量。
+                properties:
+                  cleanupSeconds:
+                    default: 300
+                    description: CleanupSeconds 是收尾预算，从结果确定起算。
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  propagationSeconds:
+                    default: 10
+                    description: PropagationSeconds 是切流后等待 kube-proxy 传播的时间。
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  recoverySeconds:
+                    default: 900
+                    description: RecoverySeconds 是恢复预算，从锁定恢复起算，与发布预算独立。
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  rolloutSeconds:
+                    default: 1800
+                    description: RolloutSeconds 是发布总期限，包含调度、启动、验收和切流。
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
+              updateStrategy:
+                default: Surge
+                description: |-
+                  UpdateStrategy 是本次更新方式。默认 Surge：保留完整旧版，
+                  候选全部验收后切流。ScaleInFirst 表示用户显式接受更新与必要恢复中的停机。
+                enum:
+                - Surge
+                - ScaleInFirst
+                type: string
+            required:
+            - revision
+            - template
+            type: object
+          status:
+            description: status 是控制器上报的观测状态，唯一写入口是 StatusStore。
+            properties:
+              conditions:
+                description: Conditions 分别展示入口可用性、发布结果、恢复受阻和残留资源。
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              lastAttempt:
+                description: LastAttempt 是最近一次受理尝试的结果。
+                properties:
+                  fingerprint:
+                    description: Fingerprint 是本次受理内容的指纹。
+                    type: string
+                  finishedAt:
+                    description: FinishedAt 是结果确定时刻。
+                    format: date-time
+                    type: string
+                  reason:
+                    description: Reason 是失败或恢复受阻的原因。
+                    type: string
+                  residue:
+                    description: |-
+                      Residue 是有界残留摘要：清理受阻或资源释放未知时记在这里，
+                      而不是继续保留 operation 阻止后续发布（简化方案 6.6）。
+                    type: string
+                  result:
+                    description: Result 是本次尝试的结果。
+                    type: string
+                  retryToken:
+                    description: RetryToken 是受理时已消费的重试标识。
+                    type: string
+                required:
+                - fingerprint
+                type: object
+              lastReconcileAt:
+                description: LastReconcileAt 是上一轮处理时刻，用于排查「控制器是否还在工作」。
+                format: date-time
+                type: string
+              observedGeneration:
+                description: ObservedGeneration 是已处理的 spec generation，只给 kubectl 看。
+                format: int64
+                type: integer
+              operation:
+                description: Operation 是进行中或待收尾的操作。
+                properties:
+                  baseline:
+                    description: Baseline 是受理时的稳定版本快照。首次部署为空。
+                    properties:
+                      committedAt:
+                        description: CommittedAt 是提交时刻。
+                        format: date-time
+                        type: string
+                      replicas:
+                        description: Replicas 是已确认的副本规模。同版规模收敛时只更新这一项。
+                        format: int32
+                        type: integer
+                      target:
+                        description: Target 是稳定版本的完整身份。
+                        properties:
+                          fingerprint:
+                            description: Fingerprint 是内容指纹，只用于比较「是不是同一份内容」。
+                            type: string
+                          gpuMode:
+                            description: GPUMode 与 GPUResource 记录目标版本使用的 GPU 模式与资源名。
+                            type: string
+                          gpuResource:
+                            type: string
+                          release:
+                            description: Release 是部署单元短哈希，由 digest 与 template-hash
+                              生成。
+                            type: string
+                          revision:
+                            description: Revision 是权重 digest 的完整值。
+                            type: string
+                          runtime:
+                            description: Runtime 是目标版本的协议配置快照。
+                            properties:
+                              authSecretRef:
+                                description: AuthSecretRef 是发布时使用的凭据引用。
+                                type: string
+                              model:
+                                description: Model 是发布时使用的模型 id。留空表示由验收时发现。
+                                type: string
+                              path:
+                                description: Path 是发布时使用的推理路径。
+                                type: string
+                              port:
+                                description: Port 是发布时使用的容器内推理端口。
+                                format: int32
+                                type: integer
+                              protocol:
+                                description: Protocol 是发布时使用的协议。
+                                type: string
+                            type: object
+                          template:
+                            description: Template 是有效运行模板（已注入受管标签/注解后的 RawExtension）。
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
+                          templateHash:
+                            description: TemplateHash 是有效运行模板的完整 SHA-256。
+                            type: string
+                        required:
+                        - release
+                        - revision
+                        - templateHash
+                        type: object
+                    type: object
+                  cleanupBlocked:
+                    description: CleanupBlocked 表示收尾预算已到期，控制器不再主动重试清理。
+                    type: boolean
+                  cleanupDeadline:
+                    description: CleanupDeadline 是收尾预算的截止时刻，与业务结果独立。
+                    format: date-time
+                    type: string
+                  deadline:
+                    format: date-time
+                    type: string
+                  finishedAt:
+                    description: FinishedAt 是结果确定时刻。
+                    format: date-time
+                    type: string
+                  id:
+                    description: ID 是一次操作的唯一短标识，用来核对资源归属与幂等。
+                    type: string
+                  recovery:
+                    description: Recovery 非空表示操作已锁定恢复。
+                    properties:
+                      baselineRelease:
+                        description: BaselineRelease 是要恢复到的基线 release。首次部署失败时为空。
+                        type: string
+                      deadline:
+                        description: Deadline 是恢复期限。
+                        format: date-time
+                        type: string
+                      reason:
+                        description: Reason 是锁定恢复的原因，恢复期间不因候选再次成功而撤销。
+                        type: string
+                      startedAt:
+                        description: StartedAt 是恢复起点。
+                        format: date-time
+                        type: string
+                      stopCandidate:
+                        description: StopCandidate 表示为恢复需要停止候选（简化方案 6.5 的冷重建分支）。
+                        type: boolean
+                      switchedBackAt:
+                        description: SwitchedBackAt 是入口切回基线的时刻，传播延迟从它起算。
+                        format: date-time
+                        type: string
+                    type: object
+                  replicas:
+                    description: Replicas 是冻结的目标规模。
+                    format: int32
+                    type: integer
+                  result:
+                    description: Result 非空表示结果已确定，只剩收尾。
+                    type: string
+                  resultReason:
+                    description: ResultReason 是结果原因。
+                    type: string
+                  startedAt:
+                    description: StartedAt 与 Deadline 是发布起点与期限。期限包含调度、启动、验收和切流。
+                    format: date-time
+                    type: string
+                  strategy:
+                    description: Strategy 是冻结的更新方式。
+                    type: string
+                  switchedAt:
+                    description: SwitchedAt 是入口切到目标的时刻，传播延迟从它起算。
+                    format: date-time
+                    type: string
+                  target:
+                    description: Target 是冻结的目标。
+                    properties:
+                      fingerprint:
+                        description: Fingerprint 是内容指纹，只用于比较「是不是同一份内容」。
+                        type: string
+                      gpuMode:
+                        description: GPUMode 与 GPUResource 记录目标版本使用的 GPU 模式与资源名。
+                        type: string
+                      gpuResource:
+                        type: string
+                      release:
+                        description: Release 是部署单元短哈希，由 digest 与 template-hash 生成。
+                        type: string
+                      revision:
+                        description: Revision 是权重 digest 的完整值。
+                        type: string
+                      runtime:
+                        description: Runtime 是目标版本的协议配置快照。
+                        properties:
+                          authSecretRef:
+                            description: AuthSecretRef 是发布时使用的凭据引用。
+                            type: string
+                          model:
+                            description: Model 是发布时使用的模型 id。留空表示由验收时发现。
+                            type: string
+                          path:
+                            description: Path 是发布时使用的推理路径。
+                            type: string
+                          port:
+                            description: Port 是发布时使用的容器内推理端口。
+                            format: int32
+                            type: integer
+                          protocol:
+                            description: Protocol 是发布时使用的协议。
+                            type: string
+                        type: object
+                      template:
+                        description: Template 是有效运行模板（已注入受管标签/注解后的 RawExtension）。
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      templateHash:
+                        description: TemplateHash 是有效运行模板的完整 SHA-256。
+                        type: string
+                    required:
+                    - release
+                    - revision
+                    - templateHash
+                    type: object
+                required:
+                - id
+                - replicas
+                - strategy
+                type: object
+              phase:
+                description: Phase 是展示用阶段：Updating、Recovering、Ready、Blocked。
+                type: string
+              reason:
+                description: Reason 是展示原因的闭集取值。
+                type: string
+              stable:
+                description: Stable 是最近提交的完整快照。
+                properties:
+                  committedAt:
+                    description: CommittedAt 是提交时刻。
+                    format: date-time
+                    type: string
+                  replicas:
+                    description: Replicas 是已确认的副本规模。同版规模收敛时只更新这一项。
+                    format: int32
+                    type: integer
+                  target:
+                    description: Target 是稳定版本的完整身份。
+                    properties:
+                      fingerprint:
+                        description: Fingerprint 是内容指纹，只用于比较「是不是同一份内容」。
+                        type: string
+                      gpuMode:
+                        description: GPUMode 与 GPUResource 记录目标版本使用的 GPU 模式与资源名。
+                        type: string
+                      gpuResource:
+                        type: string
+                      release:
+                        description: Release 是部署单元短哈希，由 digest 与 template-hash 生成。
+                        type: string
+                      revision:
+                        description: Revision 是权重 digest 的完整值。
+                        type: string
+                      runtime:
+                        description: Runtime 是目标版本的协议配置快照。
+                        properties:
+                          authSecretRef:
+                            description: AuthSecretRef 是发布时使用的凭据引用。
+                            type: string
+                          model:
+                            description: Model 是发布时使用的模型 id。留空表示由验收时发现。
+                            type: string
+                          path:
+                            description: Path 是发布时使用的推理路径。
+                            type: string
+                          port:
+                            description: Port 是发布时使用的容器内推理端口。
+                            format: int32
+                            type: integer
+                          protocol:
+                            description: Protocol 是发布时使用的协议。
+                            type: string
+                        type: object
+                      template:
+                        description: Template 是有效运行模板（已注入受管标签/注解后的 RawExtension）。
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      templateHash:
+                        description: TemplateHash 是有效运行模板的完整 SHA-256。
+                        type: string
+                    required:
+                    - release
+                    - revision
+                    - templateHash
+                    type: object
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

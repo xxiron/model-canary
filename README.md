@@ -1,259 +1,196 @@
-# model-canary
+# ModelCutover
 
-一个 Kubernetes Operator，用 ModelCanary 管理大模型推理服务的部署、更新和回滚，直接创建 Pod 和同名 Service。
+在已有 Kubernetes 集群上管理一到几张 GPU 上的模型服务。对外地址固定，发布前用真实生成请求验收候选 Pod，失败时退回最近一次稳定版本。cutover 指计划内的一次性切换，不做按比例灰度，也不做滚动混流。短名 `mc`。
 
-适合已有 Kubernetes、GPU 显存有限的个人团队。
+## 做什么
 
-- 发布过程写进 status，切流和回滚可追溯。
-- 通过 Service 切换版本，就绪探测决定能否切流。
-- 模板和运行配置都由 CR 声明，控制器只建 Pod 和 Service。
+- 每个 release 一个 Deployment；旧版在提交后归零，等 Pod 退出再删除。
+- 一个稳定 Service，名字、地址、端口不随版本变化，切流只改 selector 里的 release。
+- 验收直连候选 Pod，正确模型返回非空生成才算通过；HTTP 200 和 Pod Running 都不算。
+- 更新方式二选一：Surge 保留旧版直到确认，ScaleInFirst 先停旧再起新。
+- 失败只恢复一次，恢复预算和发布预算分开算。
+- status 只存三组事实：stable、operation、lastAttempt。
 
-`revision` 只认权重摘要，不认镜像 tag。控制器负责编排和回收，镜像、权重和 PVC 由你准备。
+控制器不在请求链路上。它停止时，已有路由和 Deployment 继续工作，新的发布和恢复暂停。
 
-API 版本是 v1alpha1，使用前请先在测试集群验证。
+## 工作方式
+
+请求链路是客户端到可选 Ingress/Gateway，再到稳定 Service、当前 release 的 Pod、推理引擎。Service 的 targetPort 固定指向命名端口 `http`，所以各版本容器端口可以不同。
+
+每轮调谐做三件事。Observe 读 CR、Deployment、Pod、Service、EndpointSlice，直连候选完成验收；Decide 是纯函数，按现场和三组记录决定下一步，最多产出一个资源动作；Apply 执行动作，并把切流时刻这类事实写回 status。跨对象没有事务，所以一轮只做一个有依赖的动作，中间失败就下一轮重新判断。
+
+| 更新方式 | 过程 | 代价 |
+| --- | --- | --- |
+| `Surge`（默认） | 保留完整旧版，创建同规模候选，全部验收后切流，确认端点再提交、清理 | 要容得下新旧两套完整规模 |
+| `ScaleInFirst` | 先归零旧版等 Pod 退出，再创建候选、验收、切流 | 更新期间停机，失败恢复是冷启动 |
+
+三组记录只存现场推不出来的事实：stable 是最近提交的完整配置和已确认规模；operation 冻结目标、基线、期限、恢复和清理进度；lastAttempt 记录内容指纹、已消费的重试标识、结果和残留摘要。创建中、预热中这类阶段不落 status。
 
 ## 支持范围
 
-支持 OpenAI 兼容的 `/v1/chat/completions` 和 `/v1/completions` 文本生成接口。样例使用 vLLM，其他引擎需要满足以下条件：
+支持一或几张完整 GPU、每个 release 一到多个副本；支持外部设备插件或调度后端提供的 MIG 和共享后端；支持 OpenAI 兼容的 `/v1/chat/completions` 与 `/v1/completions`。
 
-- 接受 `model`、`max_tokens`、`stream` 等参数，返回生成结果。
-- 提供 `/v1/models` 接口，对应模型也要有描述（或通过 `runtime.model` 指定一个模型 id）。
-- 提供服务指标接口，且返回字段包含指标值（不强制是 vLLM 指标名）。
-- 每个副本申请一个 `nvidia.com/gpu` 整卡单位，不支持 CPU、AMD GPU、多卡副本、Embedding、重排或图像生成接口，共享 GPU 时不保证隔离。
+不支持跨节点推理、自动扩缩容、按请求比例灰度、无 Kubernetes 的本机运行、自研 GPU 虚拟化。单 Pod 多卡留作后续扩展。
 
-## 安装
+有几件事不保证：
 
-### 环境要求
+- 切流后由 ReplicaSet 补出的新 Pod 只凭原生 readiness 接流，不会逐个再做真实生成验收；
+- Service 更新不等于所有节点、连接和会话同时切换，不承诺零混跑、零请求错误或流式完全排水；
+- 删除 CR 依赖 GC，不保证删除前设备已经释放；
+- 共享模式只要求显式接受风险，不提供显存或故障隔离。
 
-- Kubernetes 集群，kubectl，有创建 CRD、RBAC 和 Webhook 的权限。
-- 节点已有 GPU 插件，节点有 `nvidia.com/gpu` 资源。
-- 模型权重已就绪，方便挂载 PVC。
-- cert-manager，用于 Webhook 证书。
-- 或者自己签证书，手动创建 Secret 并写 caBundle 的 admission 配置。
-- 集群开放 Webhook Service 的 443 端口，能访问控制器 Pod 的 webhook 端口 9443。
+## 快速开始
 
-### 节点打标
+准备：
 
-在 GPU 节点上填总显存字节数。下面以一台 24 GiB 卡为例，替换节点名和容量：
+- Kubernetes 集群和 kubectl；
+- 节点已安装 GPU 设备插件，整卡模式下 `nvidia.com/gpu` 可用；
+- 模型权重已挂好 PVC，控制器只透传模板，不访问 PVC；
+- cert-manager 或自签证书，API Server 能访问 webhook Service 的 9443。
 
-```bash
-kubectl label node gpu-node-1 model-canary/gpu-memory-bytes=25769803776 --overwrite
-```
+不需要给节点打显存标签。容量和放置交给调度器与外部后端。
 
-多卡节点填写总和，控制器按整卡数计算。没填容量或标签写错的节点不参与容量计算。
-
-### 控制器
-
-在仓库根目录执行：
+安装控制器：
 
 ```bash
 kubectl config current-context
-make docker-build IMG=model-canary:dev
+make docker-build IMG=<registry>/model-cutover:dev
+make docker-push  IMG=<registry>/model-cutover:dev
+make deploy       IMG=<registry>/model-cutover:dev
+
+kubectl -n model-cutover-system rollout status deployment/model-cutover-controller-manager --timeout=180s
 ```
 
-Kind 集群可导入本地镜像：
+Kind 集群可以先 `kind load docker-image <registry>/model-cutover:dev --name=<集群名>` 再 deploy。
 
-```bash
-kind load docker-image model-canary:dev --name=<测试集群名>
-```
-
-其他集群请把镜像推到可见的镜像仓库，并确保下面的 IMG 一致：
-
-```bash
-make deploy IMG=model-canary:dev
-kubectl -n model-canary-system get deploy model-canary-controller-manager \
-  -o jsonpath='{.spec.template.spec.containers[0].image}'
-```
-
-`make deploy` 安装控制器、CRD、RBAC 和 Webhook，并替换 `config/manager/manager.yaml` 的镜像配置。等控制器就绪和证书签发后再部署模型。
-
-### 部署模型
-
-单副本示例。先不做性能验收、不开启观察期，只检查生成结果：
+部署模型，完整样例见 `config/samples/modelcutover_v1alpha1_modelcutover.yaml`：
 
 ```yaml
-apiVersion: modelcanary.model-canary.io/v1alpha1
-kind: ModelCanary
+apiVersion: modelcutover.model-cutover.io/v1alpha1
+kind: ModelCutover
 metadata:
-  name: qwen-2-7b
-  namespace: default
+  name: qwen2-7b
 spec:
+  revision: "sha256:<64 位小写十六进制>"
   replicas: 1
-  revision: "sha256:<替换权重文件的 64 位小写十六进制摘要>"
-  modelMemoryBytes: 25769803776
-  rollbackReplicas: 0
   servicePort: 8000
-  readinessPath: /v1/chat/completions
-  performanceProbeEnabled: false
-  autoRollback: true
-  analysis:
-    enabled: false
+  updateStrategy: Surge
+  runtime:
+    protocol: openai
+    model: qwen2-7b
+    path: /v1/chat/completions
+    port: 8000
+  gpu:
+    mode: Exclusive
+  timeBudget:
+    rolloutSeconds: 1800
+    recoverySeconds: 900
+    cleanupSeconds: 300
+    propagationSeconds: 10
   template:
-    metadata:
-      labels:
-        app: qwen-2-7b
     spec:
       containers:
         - name: vllm
           image: vllm/vllm-openai:v0.11.0
-          args:
-            - --model
-            - /models/qwen-2.5-7b
-            - --served-model-name
-            - qwen-2.5-7b
-            - --port
-            - "8000"
-            - --max-model-len
-            - "32768"
+          args: ["--model=/models/qwen2-7b", "--port=8000", "--served-model-name=qwen2-7b"]
           ports:
             - name: http
               containerPort: 8000
+          startupProbe:
+            httpGet: { path: /v1/models, port: http }
+            periodSeconds: 10
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: { path: /v1/models, port: http }
+            periodSeconds: 5
           resources:
-            limits:
-              nvidia.com/gpu: 1
-            requests:
-              nvidia.com/gpu: 1
-          volumeMounts:
-            - name: model
-              mountPath: /models
-      volumes:
-        - name: model
-          persistentVolumeClaim:
-            claimName: qwen-2.5-7b-weights
+            limits:   { nvidia.com/gpu: 1 }
+            requests: { nvidia.com/gpu: 1 }
 ```
 
-注意：
-
-- `modelMemoryBytes` 是每个副本在一张卡上的显存占用，示例是 24 GiB。填得比实际小，Pod 会 OOM；填得比实际大，容量判断会偏保守。创建后不能修改。
-- 不要写 `nodeName`、`restartPolicy`、`terminationGracePeriodSeconds`，mutating webhook 会用固定值覆盖。
-- 容器自己写了 `preStop` 就保留；没写才注入 `/bin/sh -c "sleep 5"`，scratch 镜像没有 sh 时要自己配。
-- 模板里必须有容器声明 `containerPort` 等于 `servicePort`，所有容器的 `nvidia.com/gpu` 之和必须等于 1。
-
 ```bash
-kubectl apply -f modelcanary.yaml
-kubectl get mc
+kubectl apply -f config/samples/modelcutover_v1alpha1_modelcutover.yaml
+kubectl get mc qwen2-7b -w
 ```
 
-完成后看 `status.stableRevision`，阶段应回到 `Idle`，`ServiceReady` 为 `True`。再发一次请求：
+第一次发布完成后这样看状态和验证服务：
 
 ```bash
-kubectl describe mc qwen-2-7b -n default
-kubectl port-forward svc/qwen-2-7b -n default 8000:8000
-```
+kubectl get mc qwen2-7b -o jsonpath='{.status.phase}{"\n"}{.status.reason}{"\n"}'
+kubectl get deploy,svc -l model-cutover/name=qwen2-7b
+kubectl get endpointslice -l kubernetes.io/service-name=qwen2-7b
+kubectl get events --field-selector involvedObject.name=qwen2-7b --sort-by=.lastTimestamp
 
-在另一个终端执行：
-
-```bash
-curl http://127.0.0.1:8000/v1/chat/completions \
+kubectl port-forward svc/qwen2-7b 8000:8000
+curl -s http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen-2.5-7b","messages":[{"role":"user","content":"hi"}],"max_tokens":32,"stream":false}'
+  -d '{"model":"qwen2-7b","messages":[{"role":"user","content":"hi"}],"max_tokens":32}'
 ```
 
-## 更新和重建
+port-forward 一般只绑到一个 Pod，Pod 更换后要重连。它适合验证服务本身，不能用来证明切流无感。集群内用 Service DNS，远程走已有网关。
 
-改 `revision`，或者改模板里的镜像和权重挂载，再 `kubectl apply`。控制器会走一次新发布，旧版本按 `rollbackReplicas` 保留。
+## 配置与更新
 
-扩容只改 `replicas`：不新建 release，按 `stableTemplate` 补建或缩掉 Pod。
-
-**PVC 里的权重不会自动备份**，回滚只回滚编排。
-
-发布失败后先回滚到稳定版本（把 `spec.revision` 改回 `status.stableRevision`），再重试。确认是偶发失败要原地重试时，改 retry 注解：
-
-```bash
-kubectl annotate mc qwen-2-7b -n default model-canary/retry=2 --overwrite
-```
-
-## 配置
-
-时间单位是秒，`readinessTTFTMillis` 是毫秒。
-
-| 字段 | 默认值 | 说明 |
+| 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `capacityPolicy` | `fail` | 容量不足时保留旧版本服务；`scale-in-first` 先缩旧副本腾地方 |
-| `rollbackReplicas` | `1` | 切流后保留的旧副本数，多留一个会占显存，也会影响回滚时的可用性判断 |
-| `probeInitialDelaySeconds` | `30` | 容器启动后等多久才开始探测，`0` 表示立即 |
-| `loadTimeoutSeconds` | `1200` | 加载期超过这个时间还没就绪，判 Pod 无法就绪 |
-| `deployDeadlineSeconds` | `1800` | 首次部署的总时限，至少 `loadTimeoutSeconds + 300` |
-| `rolloutTimeoutSeconds` | `3600` | 整次发布的总超时 |
-| `performanceProbeEnabled` | `true` | 是否做性能验收（首 token 延迟） |
-| `readinessTTFTMillis` | `2000` | 首 token 延迟阈值，超过即判未就绪 |
-| `warmupCount` | `20` | 每个 Pod 的预热条数，`0` 表示跳过 |
-| `trafficShiftDelaySeconds` | `10` | 切流后的等待时间 |
-| `analysis.enabled` | `true` | 是否做指标分析，`false` 时跳过观察期 |
-| `analysis.duration` | `300` | 观察期长度，至少 90 秒 |
-| `analysis.failureThreshold` | `3` | 连续多少个点不达标才回滚 |
-| `autoRollback` | `true` | 分析失败时是否自动回滚 |
+| `revision` | 必填 | 权重 digest，只接受 `sha256:<64 位小写十六进制>` |
+| `template` | 必填 | 必须声明 `http` 命名端口、`startupProbe`、`readinessProbe`；`restartPolicy` 只能空或 `Always`；不能写 `nodeName` |
+| `replicas` | `1` | 至少 1，只改它不产生新 release |
+| `servicePort` | `8000` | 入口对外端口，创建后固定；改它会被判成配置错误，需要重建 Service |
+| `runtime.protocol` | `openai` | 目前只支持 OpenAI 兼容 |
+| `runtime.model` | 空 | 留空时从 `/v1/models` 唯一发现，多个模型必须显式指定 |
+| `runtime.path` | `/v1/chat/completions` | 真实生成验收使用的路径 |
+| `runtime.port` | `8000` | 容器内推理端口，必须与模板里的 `http` 端口一致 |
+| `runtime.authSecretRef` | 空 | 同 namespace 的 immutable Secret，需要 `token` 键；只存引用 |
+| `updateStrategy` | `Surge` | `Surge` 或 `ScaleInFirst` |
+| `gpu.mode` | `Exclusive` | `Exclusive`、`MIG` 或 `Shared`；资源量仍写在模板里 |
+| `gpu.backend` | 空 | 外部设备插件或调度后端标识 |
+| `gpu.allowSharedRisk` | `false` | `Shared` 模式必须显式置 `true` |
+| `timeBudget.rolloutSeconds` | `1800` | 发布期限，包含调度、启动、验收、切流和传播等待 |
+| `timeBudget.recoverySeconds` | `900` | 恢复期限，从锁定恢复起算，和发布预算独立 |
+| `timeBudget.cleanupSeconds` | `300` | 收尾期限，从结果确定起算 |
+| `timeBudget.propagationSeconds` | `10` | 切流后等 kube-proxy 传播的时间 |
+| `retryToken` | 空 | 不改内容，只授权同一内容再试一次 |
 
-## 指标分析
+`revision`、`template`、`runtime`、`gpu` 变化会产生新 release，它们都进内容指纹和模板哈希。`replicas`、`updateStrategy`、`timeBudget`、`retryToken` 不进指纹。无操作且内容与 stable 相同时只对齐副本，规模收敛后更新 stable 的已确认规模。
 
-控制器直接抓取 Pod 指标，无需 Prometheus Server。默认取 vLLM 直方图的 P95 分位，阈值 2000 毫秒。
+发布期间改 spec 不会打断当前操作：目标已经冻结，等这次操作结束才会读最新配置。
 
-```yaml
-analysis:
-  enabled: true
-  failureThreshold: 3
-  endpoint: "8081/metrics"
-  metrics:
-    - name: vllm:time_to_first_token_seconds
-      unit: ms
-      threshold: 2000
-      quantilePercent: 95
-```
-
-`analysis.endpoint` 可以是 `/路径`、`端口`、`端口/路径`，默认用 `servicePort` 加 `/metrics`。
-
-观察期结束时有效采样点不足 3 个，判 `AnalysisInconclusive`：保留现场、不自动回滚，发告警等人工确认。
-
-## 限制
-
-- 显存判定看节点标签，不看 Pod 实际占用，所以写小了会 OOM、写大了会白占容量。
-- 只有 vLLM 形状的直方图能被解释，其他引擎要么提供同样的桶，要么把 `quantilePercent` 设 0 用 gauge。
-- Service 与 Pod 一对一：节点故障时 EndpointSlice 不能保证所有节点同时到达，切换中可能有中间态。
-- 不支持滚动更新的 Webhook：默认给容器注入 `/bin/sh -c "sleep 5"`，无 shell 的镜像要自己配置 preStop 命令。
-- 鉴权走 `runtime.authSecretRef`：探测和预热都会带 `Authorization: Bearer`，控制器需要 `secrets get` 权限。
-
-## 排障
+同一内容失败后不会自动重发。改内容，或者换一个 `retryToken` 再试：
 
 ```bash
-kubectl describe mc qwen-2-7b -n default
-kubectl logs -n model-canary-system deploy/model-canary-controller-manager
-kubectl get pods -n default -o wide
-kubectl get endpointslice -l kubernetes.io/service-name=qwen-2-7b
+kubectl patch mc qwen2-7b --type=merge -p '{"spec":{"retryToken":"retry-2"}}'
 ```
 
-| 现象 | 检查项 |
+## 排障与清理
+
+```bash
+kubectl describe mc qwen2-7b
+kubectl get mc qwen2-7b -o jsonpath='{.status.operation}{"\n"}'
+kubectl get mc qwen2-7b -o jsonpath='{.status.lastAttempt}{"\n"}'
+kubectl -n model-cutover-system logs deployment/model-cutover-controller-manager -f
+```
+
+phase 有四个值：Updating 表示发布进行中；Recovering 表示正在按固定基线恢复；Ready 表示没有进行中的操作且稳定版本就位；Blocked 表示需要人工处理。conditions 有四条：Available 看入口有没有可接流端点，RolloutSucceeded 是最近一次发布结果，RecoveryBlocked 和 CleanupBlocked 分别表示恢复、清理受阻。
+
+| 现象 | 先看什么 |
 | --- | --- |
-| NodeCapacityUnknown | 节点是否都填了 `model-canary/gpu-memory-bytes` |
-| CapacityInsufficient | 看事件里的数字，确认节点是否真的不够 |
-| Pod 一直 Pending | 调度、Device Plugin、资源是否够 |
-| 探测失败 | Pod 状态、端口、模型 ID 和路径 |
-| ServiceConflict | 是否已有同名或类似的 Service |
-| PropagationTimeout | EndpointSlice 是否更新、Pod 标签是否正确 |
-| PodFailed | 容器是否启动失败 |
-| AnalysisInconclusive | 指标端点、指标名和聚合配置 |
+| 一直 Updating，候选不 Ready | Pod 是否调度成功、镜像能否拉取、探针是否通过 |
+| 验收失败转 Recovering | `status.lastAttempt.reason` 和事件，区分网络不通、401/403、模型 id 错误、空生成 |
+| Blocked + OwnershipDrift | 同名 Service 或 Deployment 不归这个 CR，先人工核对 |
+| Blocked + ContentDrift | 受管 Deployment 的 template-hash 或 selector 被外部改过 |
+| Blocked + RetryBlocked | 同一内容上次失败，换 `retryToken` 或改内容 |
+| CleanupBlocked | 旧版归零或删除受阻；清理期限到了控制器不再重试，看 `lastAttempt.residue` |
+| InvalidConfiguration | 模板缺 `http` 端口或探针、端口与 `runtime.port` 不一致，或 Service 端口被改过 |
 
-删除 CR 会连带删除它的 Pod，删之前确认。卸载控制器用 `make undeploy`，清理 CRD 和 RBAC 用 `make uninstall`。
+指标只有四条：`modelcutover_rollout_duration_seconds`、`modelcutover_recovery_duration_seconds`、`modelcutover_operation_results_total{result}`、`modelcutover_status_writes_total{result}`。控制面端点恢复不等于所有客户端恢复，可用性结论要客户端侧测。
 
-## 开发与测试
-
-Linux/WSL：
+删除：
 
 ```bash
-make manifests generate
-make build
-make lint
-make test
+kubectl delete mc qwen2-7b     # Service 和 Deployment 由 ownerReference 级联回收
+make undeploy                  # 删除控制器
+make uninstall                 # 删除 CRD 和全部 ModelCutover
 ```
 
-`make test` 跑单元测试和 envtest，起的是 apiserver + etcd，没有 kubelet 和 CNI。
-
-macOS：`make setup-envtest` 下载的是 Linux 二进制，需要先设置 `KUBEBUILDER_ASSETS`。
-
-```bash
-export KUBEBUILDER_ASSETS=$(setup-envtest use 1.34.x -p path)
-go test ./...
-```
-
-Windows 用 `hack/ps1` 下的 `gen.ps1`、`test.ps1` 和 `verify.ps1`，转发到 WSL 执行。
-
-`make test-e2e` 使用 kind，启动本地集群并安装 CRD 和 RBAC，测试会修改默认控制器，只在专用测试集群运行，跑完自动清理。
+API 版本是 v1alpha1，先在测试集群验证。

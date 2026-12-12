@@ -14,7 +14,7 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - nodes
+  - pods
   verbs:
   - get
   - list
@@ -22,7 +22,12 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - pods
+  - secrets
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
   - services
   verbs:
   - create
@@ -33,18 +38,17 @@ rules:
   - update
   - watch
 - apiGroups:
-  - ""
+  - apps
   resources:
-  - pods/status
+  - deployments
   verbs:
+  - create
+  - delete
   - get
+  - list
   - patch
-- apiGroups:
-  - ""
-  resources:
-  - secrets
-  verbs:
-  - get
+  - update
+  - watch
 - apiGroups:
   - coordination.k8s.io
   resources:
@@ -66,27 +70,17 @@ rules:
   - list
   - watch
 - apiGroups:
-  - modelcanary.model-canary.io
+  - modelcutover.model-cutover.io
   resources:
-  - modelcanaries
+  - modelcutovers
   verbs:
-  - create
-  - delete
   - get
   - list
-  - patch
-  - update
   - watch
 - apiGroups:
-  - modelcanary.model-canary.io
+  - modelcutover.model-cutover.io
   resources:
-  - modelcanaries/finalizers
-  verbs:
-  - update
-- apiGroups:
-  - modelcanary.model-canary.io
-  resources:
-  - modelcanaries/status
+  - modelcutovers/status
   verbs:
   - get
   - patch

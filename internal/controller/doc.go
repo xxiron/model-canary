@@ -14,18 +14,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package controller 是 Reconciler、状态机、路由与分派（详细设计 4.1、3.2、6.1、12.1）。
+// Package controller 实现 ModelCutover 的调谐循环（简化方案 3.2）。
 //
-// 职责边界：
-//   - Reconciler 读 CR，做路由、基准刷新和超时判定，再分派到各阶段；不实现阶段内具体动作；
-//   - StateMachine 只有迁移表，不做副作用；
-//   - checkTimeout 含副作用（排队豁免要推进 lastProgressAt 并把 reconcileSkips 加一），
-//     所以不放 StateMachine，它只回 TimedOut/Exempted/Reason，不回目标 phase；
-//     需要迁移时调用方用 sm.Next(phase, TimeoutEvent{Reason})，让迁移表仍是 phase 的唯一出口；
-//   - StatusStore 是 status 的唯一写入口，按字段级 Patch 写，不做整对象覆盖。
+// 每轮固定三步，对应三个函数，不建立额外的框架：
 //
-// 单 worker 是刻意的：容量计算依赖全局剩余显存，并发 reconcile 会让两个对象读到同一个剩余值，
-// 各自判断都够，实际不够（详细设计 7）。
+//	Observe  读取 CR、Deployment、Pod、Service、EndpointSlice，并获取验收结果；
+//	Decide   纯函数：根据现场与三组持久化记录决定下一步，最多产出一个资源动作；
+//	Apply    校验前置条件后执行幂等操作，等待下一轮重新观察。
 //
-// 稳态巡检 30 秒一轮，用 RequeueAfter 驱动；同一轮算出多个下次时间时取最小的那个（详细设计 12.6）。
+// 决策不直接调用 Kubernetes Client 或 HTTP：它只读 snapshot 与注入的时钟，
+// 因此可以脱离集群做表驱动测试。
 package controller

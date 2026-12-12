@@ -14,14 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package clock 是时间注入点。
+// Package clock 是控制器唯一的时间注入点。
 //
-// 详细设计第 10 节要求：Reconciler 不直接调 time.Now，用一个 clock 接口，
-// envtest 里换成可以手动快进的假时钟。不做这件事的话，一条「阶段超时」的用例
-// 要真等 600 秒，表驱动覆盖全部分支根本跑不完。
-//
-// 所有用到时间的地方（checkTimeout、phaseStartedAt、lastProgressAt、
-// selectorSwitchedAt、failedSince 的 TTL 计算）都必须从这里取。
+// 发布期限、恢复期限、收尾期限、传播等待、验收超时都从这里的 Clock 取时间。
+// envtest 里换成可以手动快进的假时钟；否则一条「发布期限到期」的用例要真等半小时，
+// 表驱动覆盖全部分支根本跑不完。
 package clock
 
 import "time"

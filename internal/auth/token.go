@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-cutover/api/v1alpha1"
 )
 
 // TokenSource 按 namespace + Secret 名取 Bearer token。
@@ -38,9 +38,8 @@ type TokenSource interface {
 
 // DefaultTTL 是 token 的缓存时长。
 //
-// 探测每 5 秒一轮、预热每波一次，每个请求都去读一次 Secret 既浪费 apiserver
-// 也会把 Secret 变成热点对象。60 秒意味着「改了 Secret 之后最多等一分钟生效」，
-// 对凭据轮换来说够快。
+// 凭据是版本化 immutable Secret，内容不会原地轮换；缓存只是避免每轮调谐都读一次 Secret，
+// 60 秒意味着新建的 Secret 最多一分钟后生效。
 const DefaultTTL = 60 * time.Second
 
 // FromSecret 从 Secret 的 token 键里取 Bearer token，带 TTL 缓存。
@@ -66,7 +65,7 @@ type entry struct {
 
 // Token 实现 TokenSource。
 //
-// 失败一律返回错误：调用方（探测、预热）拿不到 token 就通不过鉴权，
+// 失败一律返回错误：调用方（验收）拿不到 token 就通不过鉴权，
 // 静默返回空串会让问题变成「一直 401」而不是「Secret 读不到」。
 func (s *FromSecret) Token(ctx context.Context, namespace, secretName string) (string, error) {
 	if secretName == "" {

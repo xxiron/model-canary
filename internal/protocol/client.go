@@ -20,25 +20,24 @@ import (
 	"net"
 	"net/http"
 	"time"
-
-	"github.com/xxiron/model-canary/api/v1alpha1"
 )
 
-// NewClient 造一个受控的 HTTP client（详细设计 5.2、7）：
+// defaultMaxConnections 是调用方没有指定并发上限时的空闲连接数。
+const defaultMaxConnections = 4
+
+// NewClient 造一个受控的 HTTP client（简化方案 5.2、8）：
 //   - 直连目标地址，禁用 proxy（不能继承环境变量里的 HTTP_PROXY，否则探测会打到代理上）；
 //   - 禁重定向，3xx 按非 200 判失败，不跟到别的地址；
 //   - 有超时：client.Timeout 兜底，每次请求的 context 再按单次超时收紧。
 //
-// 每次调用都新建 client，不复用全局实例：不同 CR 的 readinessTTFTMillis 不同，
-// 超时随 spec 走，缓存在 client 上会串。空闲连接复用靠 Transport 内部的池，
-// 单轮内的并发探测已经由 MaxConcurrency 限制住。
+// 每次调用都新建 client，不复用全局实例：超时随调用方场景不同，缓存在 client 上会串。
 func NewClient(timeout time.Duration, maxConns int) *http.Client {
 	dialer := &net.Dialer{
 		Timeout:   timeout,
 		KeepAlive: 30 * time.Second,
 	}
 	if maxConns <= 0 {
-		maxConns = v1alpha1.MaxProbeConcurrency
+		maxConns = defaultMaxConnections
 	}
 	return &http.Client{
 		Timeout: timeout,

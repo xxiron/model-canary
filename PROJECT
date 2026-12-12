@@ -3,20 +3,20 @@
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
 cliVersion: 4.16.0
-domain: model-canary.io
+domain: model-cutover.io
 layout:
 - go.kubebuilder.io/v4
-projectName: model-canary
-repo: github.com/xxiron/model-canary
+projectName: model-cutover
+repo: github.com/xxiron/model-cutover
 resources:
 - api:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: model-canary.io
-  group: modelcanary
-  kind: ModelCanary
-  path: github.com/xxiron/model-canary/api/v1alpha1
+  domain: model-cutover.io
+  group: modelcutover
+  kind: ModelCutover
+  path: github.com/xxiron/model-cutover/api/v1alpha1
   version: v1alpha1
   webhooks:
     defaulting: true

@@ -14,23 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package traffic 是 TrafficManager：Service 的创建/修复、selector 切换、传播等待、EndpointSlice 断言
-// （详细设计 1.2、4.3、6.1）。
+// Package traffic 管理稳定 Service（简化方案 4.1、5.3、8）。
 //
-// 两个失败要分开：WaitPropagation 失败是时间问题，AssertEndpoints 失败是配置问题
-// （selector 写错、Pod 标签不匹配、命名端口解析错）。两个都转 RollingBack 发 PropagationTimeout，
-// 靠 Event message 区分。
+// 只有一件事：让「客户端访问的地址」不随模型版本变化。因此 Service 的名字、ClusterIP 与
+// 对外端口在首次创建后固定，只有 selector 的 release 值在切流时改写。
 //
-// 断言用 EndpointSlice 里 IPv4 且 ready 的 endpoint 数，等于 canary 的 ready 副本数。
-// 数字型 targetPort 与实际监听端口不一致时 EndpointSlice 仍会生成条目，这条断言抓不到，
-// 靠 internal/probe 的探测兜（详细设计 4.3）。
+// 三个设计点：
 //
-// WaitPropagation 的返回值契约：没等够时返回 *PropagationPendingError，
-// 它不是失败。调用方用 errors.As 取出来，把 pending.RequeueAfter() 填进 RequeueAfter
-// 后正常返回；status.selectorSwitchedAt 还没写进去时 SwitchedAt 为零值、Remaining 是整段 delay，
-// 这一轮按「重新计一轮」处理。等够了返回 nil。
+//   - 不接后端时用保留 selector（ReservedRelease），不能用空 Map：空 selector 会选中所有 Pod，
+//     语义正好相反；
+//   - targetPort 固定写命名端口 http，各版本运行端口可以不同；
+//   - 切流是否完成以 EndpointSlice 为准：目标端点数量达标且没有非目标端点接流。
+//     传播等待的起点是持久化的切流时刻，控制器重启后仍从同一个起点继续等。
 //
-// Service 与 CR 同名，ports 用数字型 targetPort 指向 servicePort（详细设计 4.2、4.3）。
-// 本包只写 Service，不写 status：serviceSelector 和 selectorSwitchedAt 由调用方
-// 拿本包的返回值经 StatusStore 落盘（详细设计 6.3、12.7）。
+// 本包只写 Service，不写 status：切流时刻由调用方通过 StatusStore 落盘。
 package traffic

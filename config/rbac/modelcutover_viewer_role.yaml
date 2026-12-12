@@ -1,0 +1,29 @@
+# This rule is not used by the project model-cutover itself.
+# It is provided to allow the cluster admin to help manage permissions for users.
+#
+# Grants read-only access to modelcutover.model-cutover.io resources.
+# This role is intended for users who need visibility into these resources
+# without permissions to modify them. It is ideal for monitoring purposes and limited-access viewing.
+
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: model-cutover
+    app.kubernetes.io/managed-by: kustomize
+  name: modelcutover-viewer-role
+rules:
+- apiGroups:
+  - modelcutover.model-cutover.io
+  resources:
+  - modelcutovers
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - modelcutover.model-cutover.io
+  resources:
+  - modelcutovers/status
+  verbs:
+  - get

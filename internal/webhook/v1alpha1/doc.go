@@ -14,24 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package v1alpha1 是准入 webhook：mutating 负责清洗 spec.template，validating 负责拒绝会让状态机走不通的组合
-// （详细设计 8.3）。
+// Package v1alpha1 是 ModelCutover 的准入 webhook。
 //
-// 两个 webhook 的职责不能混：
-//   - 清洗写在 validating 里，改完没有落盘位置，webhook 和 controller 会算出两个不同的指纹；
-//   - 拒绝写在 mutating 里，报错信息会带上被改过的对象，用户看不懂。
+// 只有 validating，没有 mutating：模板清洗（移除派生标签、注入受管元数据）由控制器在
+// 计算身份时完成，结果可重复，不需要落盘改写用户的 spec（简化方案 4.3）。
 //
-// mutating 做四件事，都落盘：
-//  1. 强制覆盖控制器管理的三个标签（name / revision / release），用户的其它 labels/annotations 保留；
-//  2. 注入 readinessGates，声明 model-canary/ProbePassed；模板里已有 probe 就保留，没有就不加；
-//  3. 清掉 nodeName，restartPolicy 改 Always；
-//  4. terminationGracePeriodSeconds 填 120，注入 preStop。
+// rules 只拦主资源的 create/update，排除 status 子资源：failurePolicy 是 Fail 时，
+// 拦住 status 会让控制器自己的写状态请求被拒，发布会全部冻结。
 //
-// validating 的拒绝链见详细设计 8.3 的流程图，注意两条：
-//   - rules 只拦主资源的 create/update，**排除 status 子资源**。failurePolicy 是 Fail 时这一点是硬要求，
-//     拦住 status 的话控制器自己写状态就被拒，发布全部冻结；
-//   - 同一个 update 动词既能改 spec 也能改 finalizer/metadata，所以要在 handler 里判：
-//     spec 没有实质变化就直接放行，否则删除中的 CR 会卡在 Terminating 出不去。
-//
-// 默认值不在 webhook 里填，全部写在 CRD schema（详细设计 2.2 末段）。
+// 默认值不在 webhook 里填，全部写在 CRD schema（简化方案 4.4）。
 package v1alpha1

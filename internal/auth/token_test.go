@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/xxiron/model-canary/api/v1alpha1"
+	"github.com/xxiron/model-cutover/api/v1alpha1"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {

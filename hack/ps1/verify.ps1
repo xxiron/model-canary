@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
   一键验证：生成 -> 编译 -> vet -> 单测（可选含 envtest）-> CRD 体积检查。
@@ -46,11 +46,9 @@ try {
     Write-Step "3/5 go vet (Windows: 跳过含 envtest 的包)"
     # envtest 在 Windows 编译不过（controller-runtime 上游 signalProcess 重复声明），
     # 见 hack/ps1/test.ps1 的说明。go vet 会递归到测试依赖，所以必须按包排除：
-    # internal/controller 和 internal/webhook 的 suite_test.go 都 import envtest。
+    # 只有 internal/controller 的 suite_test.go import envtest。
     $winPkgs = @(& go list ./...) | Where-Object {
-        $_ -notmatch "/test/e2e" -and
-        $_ -notmatch "/internal/controller$" -and
-        $_ -notmatch "/internal/webhook/"
+        $_ -notmatch "/internal/controller$"
     }
     Write-Host "         vet 包数: $($winPkgs.Count)（其余在 WSL 里由 test.ps1 覆盖）"
     & go vet $winPkgs

@@ -79,13 +79,13 @@ func ServingPort(t *corev1.PodTemplateSpec) (int32, bool) {
 //
 // webhook 与控制器共用这一份判定：即便 webhook 被关掉，控制器也必须能自己发现
 // 「模板没有命名端口 / 端口与 runtime.port 不一致」，否则切流之后端点必然落空。
-func ValidateServingContract(template *corev1.PodTemplateSpec, runtime RuntimeSpec) error {
+func ValidateServingContract(template *corev1.PodTemplateSpec, runtimeSpec RuntimeSpec) error {
 	servingPort, ok := ServingPort(template)
 	if !ok {
 		return fmt.Errorf("模板里没有名为 %q 的容器端口；Service 的 targetPort 依赖这个命名端口",
 			ServingPortName)
 	}
-	if want := runtime.PortOrDefault(); servingPort != want {
+	if want := runtimeSpec.PortOrDefault(); servingPort != want {
 		return fmt.Errorf("模板里名为 %q 的端口是 %d，与 runtime.port %d 不一致",
 			ServingPortName, servingPort, want)
 	}

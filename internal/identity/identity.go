@@ -33,7 +33,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -254,7 +254,7 @@ func gpuResourceName(template *corev1.PodTemplateSpec) string {
 	if len(candidates) == 0 {
 		return v1alpha1.ResourceNvidiaGPU
 	}
-	sort.Strings(candidates)
+	slices.Sort(candidates)
 	return candidates[0]
 }
 

@@ -18,14 +18,15 @@ package controller
 
 import (
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 )
 
 // EventRecorder 是 Event 的唯一出口。
 //
-// 所有 reason 都取自 api/v1alpha1 的闭集，消息只说明发生了什么，不写内部细节。
+// 使用 events.k8s.io/v1 的 recorder；所有 reason 都取自 api/v1alpha1 的闭集，
+// 消息只说明发生了什么，不写内部细节。
 type EventRecorder struct {
-	Recorder record.EventRecorder
+	Recorder events.EventRecorder
 }
 
 // Event 是一条待发出的 Event 描述。Decision 产出它，Apply 统一发送，
@@ -39,6 +40,9 @@ type Event struct {
 	Warning bool
 }
 
+// eventAction 是 events.k8s.io 里「做了什么」的固定取值。
+const eventAction = "Reconcile"
+
 // Emit 发送一条 Event。没有注入 recorder 时什么也不做。
 func (e *EventRecorder) Emit(obj runtime.Object, event Event) {
 	if e == nil || e.Recorder == nil {
@@ -48,5 +52,5 @@ func (e *EventRecorder) Emit(obj runtime.Object, event Event) {
 	if event.Warning {
 		eventType = "Warning"
 	}
-	e.Recorder.Event(obj, eventType, event.Reason, event.Message)
+	e.Recorder.Eventf(obj, nil, eventType, event.Reason, eventAction, "%s", event.Message)
 }

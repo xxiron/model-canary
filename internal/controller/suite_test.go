@@ -29,7 +29,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -161,7 +161,7 @@ func newTestReconciler(apiClient client.Client, injectedClock clock.Clock, verif
 
 	return &Reconciler{
 		Status:   statusStore,
-		Events:   &EventRecorder{Recorder: record.NewFakeRecorder(64)},
+		Events:   &EventRecorder{Recorder: events.NewFakeRecorder(64)},
 		Observer: NewObserver(apiClient, workloadManager, trafficManager, verifier, injectedClock),
 		Applier:  &Applier{Workloads: workloadManager, Traffic: trafficManager},
 		Metrics:  &Metrics{},

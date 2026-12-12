@@ -381,9 +381,8 @@ func TestDecideFirstDeployFailureWithoutBaseline(t *testing.T) {
 // TestDecideAlignsReplicasWhenContentUnchanged 验证同版只对齐副本。
 func TestDecideAlignsReplicasWhenContentUnchanged(t *testing.T) {
 	cr := testCR()
-	snapshot := testSnapshot(t, cr)
 	cr.Spec.Replicas = 2
-	snapshot = testSnapshot(t, cr)
+	snapshot := testSnapshot(t, cr)
 	cr.Status.Stable = &v1alpha1.StableRecord{
 		Target:   snapshot.Target,
 		Replicas: 1,

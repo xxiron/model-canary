@@ -115,14 +115,5 @@ func (s RuntimeSpec) Snapshot() RuntimeSnapshot {
 
 // AsSpec 把快照还原成 RuntimeSpec，供恢复时按旧配置重新验收。
 func (s RuntimeSnapshot) AsSpec() RuntimeSpec {
-	if s.Protocol == "" && s.Path == "" && s.Port == 0 && s.AuthSecretRef == "" && s.Model == "" {
-		return RuntimeSpec{}
-	}
-	return RuntimeSpec{
-		Protocol:      s.Protocol,
-		Model:         s.Model,
-		Path:          s.Path,
-		Port:          s.Port,
-		AuthSecretRef: s.AuthSecretRef,
-	}
+	return RuntimeSpec(s)
 }

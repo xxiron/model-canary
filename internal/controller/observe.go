@@ -17,10 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -268,7 +269,9 @@ func (o *Observer) observeDeployments(
 		views = append(views, view)
 	}
 
-	sort.Slice(views, func(i, j int) bool { return views[i].Release < views[j].Release })
+	slices.SortFunc(views, func(left, right DeploymentView) int {
+		return cmp.Compare(left.Release, right.Release)
+	})
 	return views, problems, nil
 }
 
@@ -309,7 +312,9 @@ func (o *Observer) acceptForRelease(
 		}
 		candidates = append(candidates, pod)
 	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Name < candidates[j].Name })
+	slices.SortFunc(candidates, func(left, right workload.Pod) int {
+		return cmp.Compare(left.Name, right.Name)
+	})
 
 	verdicts := make([]accept.Verdict, len(candidates))
 	limit := make(chan struct{}, accept.Concurrency)

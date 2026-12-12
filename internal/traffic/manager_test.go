@@ -213,7 +213,7 @@ func TestCountEndpoints(t *testing.T) {
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Endpoints: []discoveryv1.Endpoint{{
 			Addresses:  []string{"10.0.0.10"},
-			Conditions: discoveryv1.EndpointConditions{Ready: boolPtr(true)},
+			Conditions: discoveryv1.EndpointConditions{Ready: new(true)},
 			TargetRef:  &corev1.ObjectReference{Kind: "Pod", UID: targetUID},
 		}},
 	}
@@ -235,7 +235,7 @@ func TestCountEndpoints(t *testing.T) {
 	extra.UID = ""
 	extra.Endpoints = []discoveryv1.Endpoint{{
 		Addresses:  []string{"10.0.0.11"},
-		Conditions: discoveryv1.EndpointConditions{Ready: boolPtr(true)},
+		Conditions: discoveryv1.EndpointConditions{Ready: new(true)},
 		TargetRef:  &corev1.ObjectReference{Kind: "Pod", UID: foreignUID},
 	}}
 	if err := manager.Client.Create(context.Background(), extra); err != nil {
@@ -265,9 +265,4 @@ func TestPropagationWait(t *testing.T) {
 	if got := PropagationWait(nil, now, 10*time.Second); got != 0 {
 		t.Fatalf("没有起点时应由调用方处理，这里返回 0，实际 %s", got)
 	}
-}
-
-// boolPtr 返回布尔指针。
-func boolPtr(value bool) *bool {
-	return &value
 }
